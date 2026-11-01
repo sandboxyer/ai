@@ -644,6 +644,12 @@ class ChatView {
           //   sessionId -> { streaming: bool, fullContent: string, aiDiv: HTMLElement|null, reader: ReadableStreamDefaultReader|null }
           const runtimeSessions = new Map();
 
+          // Tracks which frontend sessions have already been "rehydrated" into the
+          // backend during THIS page load. On a fresh page load the backend has no
+          // history for any localStorage-backed session (it lives in memory only),
+          // so the first message of each session must carry the full transcript.
+          const backendSyncedSessions = new Set();
+
           function getRuntime(sessionId) {
               if (!runtimeSessions.has(sessionId)) {
                   runtimeSessions.set(sessionId, {
@@ -1090,6 +1096,19 @@ class ChatView {
               }
           }
 
+          // Build a single-message transcript so the backend (which accepts a single
+          // user message) can still see the full conversation context after a
+          // server restart wiped its in-memory history.
+          function buildTranscript(history, currentMessage) {
+              const parts = [];
+              history.forEach(function (m) {
+                  const role = m.role === 'user' ? 'User' : 'Assistant';
+                  parts.push(role + ': ' + m.content);
+              });
+              parts.push('User: ' + currentMessage);
+              return parts.join('\n\n');
+          }
+
           function sendMessage() {
             if (isGenerating) return;
             
@@ -1105,6 +1124,9 @@ class ChatView {
                 renderSessionList();
             }
 
+            // Snapshot the history BEFORE we append the new user message.
+            const historyBeforeSend = activeSession.messages.slice();
+
             // Persist the user message immediately
             activeSession.messages.push({ role: 'user', content: message });
             updateSessionMessages(currentSessionId, activeSession.messages);
@@ -1118,6 +1140,11 @@ class ChatView {
             rt.fullContent = '';
             rt.aiDiv = null;
 
+            // Does the backend already know this session's history during this
+            // page load? If not, we must reset + send the full transcript so the
+            // AI receives the entire conversation after a server restart.
+            const needsSync = !backendSyncedSessions.has(sessionId);
+
             appendMessage(message, 'user');
             input.value = '';
             input.disabled = true;
@@ -1130,16 +1157,38 @@ class ChatView {
             if (eventSource) {
               eventSource.close();
             }
-            
-            fetch('/message', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'X-Session-Id': window.SESSION_ID
-              },
-              body: JSON.stringify({ message: message })
+
+            // The injected fetch() wrapper overwrites X-Session-Id from
+            // window.SESSION_ID, so point it at this session's id for the
+            // upcoming /reset and /message requests.
+            window.SESSION_ID = sessionId;
+
+            let initPromise;
+            if (needsSync) {
+              initPromise = fetch('/reset', {
+                method: 'POST',
+                headers: { 'X-Session-Id': sessionId }
+              });
+            } else {
+              initPromise = Promise.resolve();
+            }
+
+            initPromise.then(function() {
+              let bodyMessage = message;
+              if (needsSync && historyBeforeSend.length > 0) {
+                bodyMessage = buildTranscript(historyBeforeSend, message);
+              }
+              return fetch('/message', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'X-Session-Id': sessionId
+                },
+                body: JSON.stringify({ message: bodyMessage })
+              });
             })
             .then(function(response) {
+              backendSyncedSessions.add(sessionId);
               const reader = response.body.getReader();
               rt.reader = reader;
               const decoder = new TextDecoder();
@@ -1251,11 +1300,6 @@ class ChatView {
           // Any in-flight generation for the previous session keeps running in the
           // background and will be saved when it completes.
           function newSession() {
-              // Reset the server-side conversation context for this tab
-              fetch('/reset', {
-                  method: 'POST',
-                  headers: { 'X-Session-Id': window.SESSION_ID }
-              });
               currentSessionId = null;
               document.getElementById('chat-messages').innerHTML = '';
               aiMessageDiv = null;
