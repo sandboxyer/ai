@@ -174,6 +174,32 @@ class ChatView {
               line-height: 1;
               color: var(--accent);
           }
+          .session-name {
+              flex: 1 1 auto;
+              min-width: 0;
+          }
+          .session-delete {
+              flex: 0 0 auto;
+              margin-left: auto;
+              padding: 2px 6px;
+              border: none;
+              border-radius: 6px;
+              background: transparent;
+              color: var(--muted);
+              font-size: 13px;
+              line-height: 1;
+              cursor: pointer;
+              opacity: 0;
+              transition: opacity .16s ease, background-color .16s ease, color .16s ease;
+          }
+          .session-item:hover .session-delete,
+          .session-item.active .session-delete {
+              opacity: 1;
+          }
+          .session-delete:hover {
+              background: rgba(208, 52, 44, .12);
+              color: #d0342c;
+          }
 
           /* ---------- Chat shell ---------- */
           .chat-box {
@@ -578,15 +604,13 @@ class ChatView {
       <div class="container">
           <aside class="chat-list">
               <h2>Sessions</h2>
-              <div class="session-list" id="session-list">
-                  <button class="session-item active" type="button" title="Current session">
-                      <span class="session-dot"></span>
-                      <span class="session-name">Current chat</span>
-                  </button>
-              </div>
+              <div class="session-list" id="session-list"></div>
               <button class="new-session-btn" type="button" onclick="newSession()">
                   <span class="plus">+</span>
                   <span>New session</span>
+              </button>
+              <button class="new-session-btn" type="button" onclick="clearAllSessions()" style="margin-top:6px; color:#d0342c; border-color:rgba(208,52,44,.35);">
+                  <span>Clear all</span>
               </button>
           </aside>
           <main class="chat-box">
@@ -610,8 +634,234 @@ class ChatView {
           let isGenerating = false;
           let isAutoScrollLocked = true;
           let aiFullContent = '';
-          
-          let messageContentMap = new Map();
+
+          // ===== Local session history (browser localStorage) =====
+          const STORAGE_KEY = 'easyai_chat_sessions_v1';
+          let currentSessionId = null;
+
+          // Live runtime state per session (kept in memory so switching sessions
+          // does not interrupt an in-flight generation).
+          //   sessionId -> { streaming: bool, fullContent: string, aiDiv: HTMLElement|null, reader: ReadableStreamDefaultReader|null }
+          const runtimeSessions = new Map();
+
+          function getRuntime(sessionId) {
+              if (!runtimeSessions.has(sessionId)) {
+                  runtimeSessions.set(sessionId, {
+                      streaming: false,
+                      fullContent: '',
+                      aiDiv: null,
+                      reader: null
+                  });
+              }
+              return runtimeSessions.get(sessionId);
+          }
+
+          function loadSessionsStore() {
+              try {
+                  const raw = localStorage.getItem(STORAGE_KEY);
+                  if (!raw) return { sessions: [], activeId: null };
+                  const parsed = JSON.parse(raw);
+                  if (!parsed || !Array.isArray(parsed.sessions)) return { sessions: [], activeId: null };
+                  return parsed;
+              } catch (e) {
+                  return { sessions: [], activeId: null };
+              }
+          }
+
+          function saveSessionsStore(store) {
+              try {
+                  localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+              } catch (e) {
+                  console.error('Failed to save sessions:', e);
+              }
+          }
+
+          function getSessionById(id) {
+              const store = loadSessionsStore();
+              return store.sessions.find(function (s) { return s.id === id; }) || null;
+          }
+
+          function createLocalSession() {
+              const store = loadSessionsStore();
+              const id = 'sess_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+              const session = {
+                  id: id,
+                  title: 'New chat',
+                  messages: [],
+                  createdAt: Date.now(),
+                  updatedAt: Date.now()
+              };
+              store.sessions.unshift(session);
+              store.activeId = id;
+              saveSessionsStore(store);
+              return session;
+          }
+
+          function updateSessionMessages(sessionId, messages) {
+              const store = loadSessionsStore();
+              const session = store.sessions.find(function (s) { return s.id === sessionId; });
+              if (!session) return;
+              session.messages = messages;
+              session.updatedAt = Date.now();
+              if (session.title === 'New chat' && messages.length > 0 && messages[0].role === 'user') {
+                  const t = messages[0].content.replace(/\s+/g, ' ').trim();
+                  session.title = t.length > 40 ? t.slice(0, 40) + '…' : (t || 'New chat');
+              }
+              store.activeId = sessionId;
+              saveSessionsStore(store);
+          }
+
+          function deleteSession(sessionId) {
+              const store = loadSessionsStore();
+              store.sessions = store.sessions.filter(function (s) { return s.id !== sessionId; });
+              if (store.activeId === sessionId) {
+                  store.activeId = store.sessions.length > 0 ? store.sessions[0].id : null;
+              }
+              saveSessionsStore(store);
+              // Stop any in-flight stream for the deleted session
+              const rt = runtimeSessions.get(sessionId);
+              if (rt && rt.reader) {
+                  try { rt.reader.cancel(); } catch (e) {}
+              }
+              runtimeSessions.delete(sessionId);
+          }
+
+          function clearAllSessions() {
+              if (!confirm('Delete all conversations? This cannot be undone.')) return;
+              runtimeSessions.forEach(function (rt) {
+                  if (rt.reader) { try { rt.reader.cancel(); } catch (e) {} }
+              });
+              runtimeSessions.clear();
+              const store = { sessions: [], activeId: null };
+              saveSessionsStore(store);
+              currentSessionId = null;
+              document.getElementById('chat-messages').innerHTML = '';
+              aiMessageDiv = null;
+              aiFullContent = '';
+              isGenerating = false;
+              isAutoScrollLocked = true;
+              scrollToBottomBtn.classList.remove('visible');
+              const input = document.getElementById('message-input');
+              if (input) input.disabled = false;
+              renderSessionList();
+          }
+
+          function renderSessionList() {
+              const listEl = document.getElementById('session-list');
+              if (!listEl) return;
+              const store = loadSessionsStore();
+              listEl.innerHTML = '';
+              store.sessions.forEach(function (session) {
+                  const btn = document.createElement('button');
+                  btn.className = 'session-item' + (session.id === currentSessionId ? ' active' : '');
+                  btn.type = 'button';
+                  btn.title = session.title || 'Chat';
+
+                  const dot = document.createElement('span');
+                  dot.className = 'session-dot';
+                  btn.appendChild(dot);
+
+                  const name = document.createElement('span');
+                  name.className = 'session-name';
+                  name.textContent = session.title || 'New chat';
+                  btn.appendChild(name);
+
+                  const del = document.createElement('button');
+                  del.className = 'session-delete';
+                  del.type = 'button';
+                  del.title = 'Delete conversation';
+                  del.textContent = '×';
+                  del.onclick = function (e) {
+                      e.stopPropagation();
+                      deleteSession(session.id);
+                      if (session.id === currentSessionId) {
+                          const updated = loadSessionsStore();
+                          const nextId = updated.activeId;
+                          currentSessionId = nextId;
+                          if (nextId) {
+                              loadSessionIntoView(nextId);
+                          } else {
+                              document.getElementById('chat-messages').innerHTML = '';
+                          }
+                          syncComposerState();
+                      }
+                      renderSessionList();
+                  };
+                  btn.appendChild(del);
+
+                  btn.onclick = function () {
+                      currentSessionId = session.id;
+                      const s = loadSessionsStore();
+                      s.activeId = session.id;
+                      saveSessionsStore(s);
+                      loadSessionIntoView(session.id);
+                      renderSessionList();
+                  };
+
+                  listEl.appendChild(btn);
+              });
+          }
+
+          function syncComposerState() {
+              const input = document.getElementById('message-input');
+              if (!input) return;
+              const rt = currentSessionId ? runtimeSessions.get(currentSessionId) : null;
+              const streaming = !!(rt && rt.streaming);
+              isGenerating = streaming;
+              input.disabled = streaming;
+              if (!streaming) {
+                  input.focus();
+              }
+          }
+
+          function loadSessionIntoView(sessionId) {
+              const session = getSessionById(sessionId);
+              const container = document.getElementById('chat-messages');
+              container.innerHTML = '';
+              aiMessageDiv = null;
+              aiFullContent = '';
+              isAutoScrollLocked = true;
+              scrollToBottomBtn.classList.remove('visible');
+
+              if (!session) {
+                  syncComposerState();
+                  return;
+              }
+
+              const rt = getRuntime(sessionId);
+              rt.aiDiv = null;
+
+              session.messages.forEach(function (msg) {
+                  if (msg.role === 'user') {
+                      const msgDiv = document.createElement('div');
+                      msgDiv.classList.add('message', 'user-message');
+                      msgDiv.textContent = msg.content;
+                      container.appendChild(msgDiv);
+                      addMessageCopyButton(msgDiv, msg.content);
+                  } else if (msg.role === 'assistant') {
+                      const msgDiv = document.createElement('div');
+                      msgDiv.classList.add('message', 'ai-message');
+                      container.appendChild(msgDiv);
+                      renderMessageContent(msgDiv, msg.content);
+                  }
+              });
+
+              // If this session is still streaming, re-attach the live AI bubble
+              if (rt.streaming) {
+                  if (rt.fullContent) {
+                      const liveDiv = document.createElement('div');
+                      liveDiv.classList.add('message', 'ai-message');
+                      container.appendChild(liveDiv);
+                      renderMessageContent(liveDiv, rt.fullContent);
+                      rt.aiDiv = liveDiv;
+                      aiMessageDiv = liveDiv;
+                      aiFullContent = rt.fullContent;
+                  }
+              }
+
+              scrollToBottom();
+              syncComposerState();
+          }
           
           const chatMessages = document.getElementById('chat-messages');
           const scrollToBottomBtn = document.getElementById('scrollToBottomBtn');
@@ -818,19 +1068,63 @@ class ChatView {
               addMessageCopyButton(messageDiv, content);
           }
           
+          function finalizeSessionStream(sessionId, fullResponse) {
+              const store = loadSessionsStore();
+              const session = store.sessions.find(function (s) { return s.id === sessionId; });
+              if (!session) return;
+              if (fullResponse && fullResponse.length > 0) {
+                  session.messages.push({ role: 'assistant', content: fullResponse });
+                  session.updatedAt = Date.now();
+                  saveSessionsStore(store);
+              }
+              const rt = runtimeSessions.get(sessionId);
+              if (rt) {
+                  rt.streaming = false;
+                  rt.reader = null;
+              }
+              if (currentSessionId === sessionId) {
+                  aiMessageDiv = null;
+                  aiFullContent = '';
+                  syncComposerState();
+                  renderSessionList();
+              }
+          }
+
           function sendMessage() {
             if (isGenerating) return;
             
             const input = document.getElementById('message-input');
             const message = input.value.trim();
             if (!message) return;
-            
+
+            // Ensure there's an active session; create one on the very first message
+            let activeSession = currentSessionId ? getSessionById(currentSessionId) : null;
+            if (!activeSession) {
+                activeSession = createLocalSession();
+                currentSessionId = activeSession.id;
+                renderSessionList();
+            }
+
+            // Persist the user message immediately
+            activeSession.messages.push({ role: 'user', content: message });
+            updateSessionMessages(currentSessionId, activeSession.messages);
+            renderSessionList();
+
+            // Set up live runtime state for this session BEFORE starting the fetch,
+            // so switching away and back will correctly re-attach.
+            const sessionId = currentSessionId;
+            const rt = getRuntime(sessionId);
+            rt.streaming = true;
+            rt.fullContent = '';
+            rt.aiDiv = null;
+
             appendMessage(message, 'user');
             input.value = '';
             input.disabled = true;
             isGenerating = true;
             isAutoScrollLocked = true;
             aiFullContent = '';
+            aiMessageDiv = null;
             scrollToBottomBtn.classList.remove('visible');
             
             if (eventSource) {
@@ -841,22 +1135,19 @@ class ChatView {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
+                'X-Session-Id': window.SESSION_ID
               },
               body: JSON.stringify({ message: message })
             })
             .then(function(response) {
               const reader = response.body.getReader();
+              rt.reader = reader;
               const decoder = new TextDecoder();
               
               function processStream(result) {
                 if (result.done) {
-                  isGenerating = false;
-                  input.disabled = false;
-                  input.focus();
-                  aiMessageDiv = null;
-                  aiFullContent = '';
-                  if (isAutoScrollLocked) {
-                      scrollToBottom();
+                  if (rt.streaming) {
+                      finalizeSessionStream(sessionId, rt.fullContent);
                   }
                   return;
                 }
@@ -870,13 +1161,8 @@ class ChatView {
                     const data = line.substring(6);
                     
                     if (data === '[DONE]') {
-                      isGenerating = false;
-                      input.disabled = false;
-                      input.focus();
-                      aiMessageDiv = null;
-                      aiFullContent = '';
-                      if (isAutoScrollLocked) {
-                          scrollToBottom();
+                      if (rt.streaming) {
+                          finalizeSessionStream(sessionId, rt.fullContent);
                       }
                       return;
                     }
@@ -885,19 +1171,24 @@ class ChatView {
                       const parsed = JSON.parse(data);
                       if (parsed.content) {
                         const contentWithLineBreaks = parsed.content.replace(/\\n/g, '\n');
-                        aiFullContent += contentWithLineBreaks;
-                        
-                        if (aiMessageDiv) {
-                          renderMessageContent(aiMessageDiv, aiFullContent);
-                        } else {
-                          aiMessageDiv = document.createElement('div');
-                          aiMessageDiv.classList.add('message', 'ai-message');
-                          chatMessages.appendChild(aiMessageDiv);
-                          renderMessageContent(aiMessageDiv, aiFullContent);
-                        }
-                        
-                        if (isAutoScrollLocked) {
-                          scrollToBottom();
+                        rt.fullContent += contentWithLineBreaks;
+
+                        // Only touch the DOM if the user is still viewing this session
+                        if (currentSessionId === sessionId) {
+                            aiFullContent = rt.fullContent;
+                            if (rt.aiDiv && document.body.contains(rt.aiDiv)) {
+                                renderMessageContent(rt.aiDiv, rt.fullContent);
+                            } else {
+                                const div = document.createElement('div');
+                                div.classList.add('message', 'ai-message');
+                                chatMessages.appendChild(div);
+                                renderMessageContent(div, rt.fullContent);
+                                rt.aiDiv = div;
+                                aiMessageDiv = div;
+                            }
+                            if (isAutoScrollLocked) {
+                                scrollToBottom();
+                            }
                         }
                       }
                     } catch (e) {
@@ -913,9 +1204,9 @@ class ChatView {
             })
             .catch(function(error) {
               console.error('Error:', error);
-              isGenerating = false;
-              input.disabled = false;
-              input.focus();
+              if (rt.streaming) {
+                  finalizeSessionStream(sessionId, rt.fullContent);
+              }
             });
           }
           
@@ -955,23 +1246,45 @@ class ChatView {
       </script>
           
       <script>
-          // --- Sessions (placeholder) ---
-          // Creating a new session is simply a page refresh for now.
+          // --- Sessions (localStorage-backed) ---
+          // Start a fresh conversation in the same page (no reload needed).
+          // Any in-flight generation for the previous session keeps running in the
+          // background and will be saved when it completes.
           function newSession() {
-              window.location.reload();
-          }
-
-          // Keep the active session highlighted (only the current one exists for now).
-          (function () {
-              var items = document.querySelectorAll('.session-item');
-              items.forEach(function (item) {
-                  item.addEventListener('click', function () {
-                      items.forEach(function (el) {
-                          el.classList.remove('active');
-                      });
-                      item.classList.add('active');
-                  });
+              // Reset the server-side conversation context for this tab
+              fetch('/reset', {
+                  method: 'POST',
+                  headers: { 'X-Session-Id': window.SESSION_ID }
               });
+              currentSessionId = null;
+              document.getElementById('chat-messages').innerHTML = '';
+              aiMessageDiv = null;
+              aiFullContent = '';
+              isGenerating = false;
+              isAutoScrollLocked = true;
+              scrollToBottomBtn.classList.remove('visible');
+              const input = document.getElementById('message-input');
+              if (input) {
+                  input.value = '';
+                  input.disabled = false;
+                  input.focus();
+              }
+              // Clear activeId so nothing appears selected
+              const store = loadSessionsStore();
+              store.activeId = null;
+              saveSessionsStore(store);
+              renderSessionList();
+          }
+      </script>
+      <script>
+          // Initialize session history on load
+          (function () {
+              const store = loadSessionsStore();
+              currentSessionId = store.activeId || null;
+              renderSessionList();
+              if (currentSessionId) {
+                  loadSessionIntoView(currentSessionId);
+              }
           })();
       </script>
 

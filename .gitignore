@@ -3,6 +3,7 @@ models
 llama.cpp
 test.js
 offmodels
+struct.txt
 tests
 bench
 saves.json
