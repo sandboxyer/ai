@@ -872,14 +872,23 @@ class ChatView {
           const chatMessages = document.getElementById('chat-messages');
           const scrollToBottomBtn = document.getElementById('scrollToBottomBtn');
           
+          // Timestamp of the last explicit user "scroll up" intent. While this
+          // is recent, the scroll handler will NOT re-lock auto-scroll even if
+          // a programmatic snap briefly lands at the bottom during streaming.
+          let lastUserScrollIntent = 0;
+          const USER_INTENT_WINDOW = 400;
+
           chatMessages.addEventListener('scroll', function() {
               const scrollBottom = chatMessages.scrollHeight - chatMessages.scrollTop - chatMessages.clientHeight;
               const isAtBottom = scrollBottom < 30;
               
               if (isGenerating) {
                   if (isAtBottom && !isAutoScrollLocked) {
-                      isAutoScrollLocked = true;
-                      scrollToBottomBtn.classList.remove('visible');
+                      // Only re-lock if the user hasn't been actively scrolling up.
+                      if (Date.now() - lastUserScrollIntent > USER_INTENT_WINDOW) {
+                          isAutoScrollLocked = true;
+                          scrollToBottomBtn.classList.remove('visible');
+                      }
                   } else if (!isAtBottom && isAutoScrollLocked) {
                       isAutoScrollLocked = false;
                       scrollToBottomBtn.classList.add('visible');
@@ -892,6 +901,39 @@ class ChatView {
                   }
               }
           });
+
+          // Unlock auto-scroll the instant the user scrolls up via wheel/touch.
+          let lastTouchY = 0;
+          chatMessages.addEventListener('wheel', function(e) {
+              if (e.deltaY < 0) {
+                  lastUserScrollIntent = Date.now();
+                  if (isGenerating && isAutoScrollLocked) {
+                      isAutoScrollLocked = false;
+                  }
+                  if (isGenerating) {
+                      scrollToBottomBtn.classList.add('visible');
+                  }
+              }
+          }, { passive: true });
+          chatMessages.addEventListener('touchstart', function(e) {
+              if (e.touches && e.touches.length) {
+                  lastTouchY = e.touches[0].clientY;
+              }
+          }, { passive: true });
+          chatMessages.addEventListener('touchmove', function(e) {
+              if (!e.touches || !e.touches.length) return;
+              const y = e.touches[0].clientY;
+              if (y > lastTouchY + 2) {
+                  lastUserScrollIntent = Date.now();
+                  if (isGenerating && isAutoScrollLocked) {
+                      isAutoScrollLocked = false;
+                  }
+                  if (isGenerating) {
+                      scrollToBottomBtn.classList.add('visible');
+                  }
+              }
+              lastTouchY = y;
+          }, { passive: true });
           
           function scrollToBottom() {
               requestAnimationFrame(function() {
@@ -1040,7 +1082,13 @@ class ChatView {
                       langLabel.className = 'code-language-label';
                       langLabel.textContent = fragment.language || 'code';
                       header.appendChild(langLabel);
+                      codeBlock.appendChild(header);
                       
+                      // Pinned copy button: sits in a zero-height sticky wrapper so
+                      // it stays reachable while the code block is scrolled through,
+                      // without pushing the reading view or pinning the header.
+                      const pin = document.createElement('div');
+                      pin.className = 'code-pin';
                       const copyButton = document.createElement('button');
                       copyButton.className = 'copy-button';
                       copyButton.textContent = 'Copy';
@@ -1054,8 +1102,8 @@ class ChatView {
                               }, 2000);
                           });
                       };
-                      header.appendChild(copyButton);
-                      codeBlock.appendChild(header);
+                      pin.appendChild(copyButton);
+                      codeBlock.appendChild(pin);
                       
                       const pre = document.createElement('pre');
                       pre.className = 'code-content';
