@@ -411,6 +411,7 @@ class ChatView {
               font-family: var(--font-mono);
               border: 1px solid rgba(255, 255, 255, .07);
               overflow: hidden;
+              overflow: clip;
               box-shadow: 0 8px 22px rgba(16, 19, 26, .18);
           }
           .code-header {
@@ -418,7 +419,7 @@ class ChatView {
               justify-content: space-between;
               align-items: center;
               gap: 10px;
-              background: rgba(255, 255, 255, .045);
+              background: #1b1e24;
               padding: 7px 8px 7px 14px;
               border-bottom: 1px solid rgba(255, 255, 255, .07);
               position: sticky;
@@ -1065,61 +1066,177 @@ class ChatView {
               return fragments.length > 0 ? fragments : [{ type: 'text', content: text }];
           }
           
-          function renderMessageContent(messageDiv, content) {
-              messageDiv.innerHTML = '';
-              
-              const fragments = detectAndFormatCode(content);
-              
-              fragments.forEach(function(fragment) {
-                  if (fragment.type === 'code') {
-                      const codeBlock = document.createElement('div');
-                      codeBlock.className = 'code-block';
-                      
-                      const header = document.createElement('div');
-                      header.className = 'code-header';
-                      
-                      const langLabel = document.createElement('span');
-                      langLabel.className = 'code-language-label';
-                      langLabel.textContent = fragment.language || 'code';
-                      header.appendChild(langLabel);
-                      codeBlock.appendChild(header);
-                      
-                      // Pinned copy button: sits in a zero-height sticky wrapper so
-                      // it stays reachable while the code block is scrolled through,
-                      // without pushing the reading view or pinning the header.
-                      const pin = document.createElement('div');
-                      pin.className = 'code-pin';
-                      const copyButton = document.createElement('button');
-                      copyButton.className = 'copy-button';
-                      copyButton.textContent = 'Copy';
-                      copyButton.onclick = function() {
-                          navigator.clipboard.writeText(fragment.content).then(function() {
-                              copyButton.textContent = 'Copied!';
-                              copyButton.classList.add('copied');
-                              setTimeout(function() {
-                                  copyButton.textContent = 'Copy';
-                                  copyButton.classList.remove('copied');
-                              }, 2000);
-                          });
-                      };
-                      pin.appendChild(copyButton);
-                      codeBlock.appendChild(pin);
-                      
-                      const pre = document.createElement('pre');
-                      pre.className = 'code-content';
-                      const code = document.createElement('code');
-                      code.textContent = fragment.content;
-                      pre.appendChild(code);
-                      codeBlock.appendChild(pre);
-                      
-                      messageDiv.appendChild(codeBlock);
-                  } else {
-                      const textNode = document.createTextNode(fragment.content);
-                      messageDiv.appendChild(textNode);
-                  }
+          function buildCodeBlockNode(language, content, isComplete) {
+              const codeBlock = document.createElement('div');
+              codeBlock.className = 'code-block';
+              codeBlock.dataset.complete = isComplete ? '1' : '0';
+
+              const header = document.createElement('div');
+              header.className = 'code-header';
+
+              const langLabel = document.createElement('span');
+              langLabel.className = 'code-language-label';
+              langLabel.textContent = language || 'code';
+              header.appendChild(langLabel);
+
+              // Copy button lives INSIDE the sticky header so it stays pinned
+              // while scrolling down a large code block (v1 behavior).
+              const copyButton = document.createElement('button');
+              copyButton.className = 'copy-button';
+              copyButton.textContent = 'Copy';
+              copyButton.addEventListener('click', function (e) {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  const payload = codeBlock.dataset.complete === '1'
+                      ? content
+                      : (codeBlock.querySelector(':scope > .code-content > code')?.textContent || content);
+                  navigator.clipboard.writeText(payload).then(function () {
+                      copyButton.textContent = 'Copied!';
+                      copyButton.classList.add('copied');
+                      setTimeout(function () {
+                          copyButton.textContent = 'Copy';
+                          copyButton.classList.remove('copied');
+                      }, 2000);
+                  });
               });
-              
-              addMessageCopyButton(messageDiv, content);
+              header.appendChild(copyButton);
+              codeBlock.appendChild(header);
+
+              const pre = document.createElement('pre');
+              pre.className = 'code-content';
+              const code = document.createElement('code');
+              code.textContent = content;
+              pre.appendChild(code);
+              codeBlock.appendChild(pre);
+
+              return codeBlock;
+          }
+
+          // Incremental, in-place renderer.
+          //
+          // Key rules (both needed to keep everything working):
+          //  * Never call messageDiv.innerHTML = '' — that destroys DOM nodes,
+          //    which would kill in-flight clicks on copy buttons AND cause
+          //    position:sticky to be recomputed as "not stuck" on every frame.
+          //  * Never re-append a finished code block to the DOM — even a no-op
+          //    appendChild() detaches+reattaches the node, which breaks sticky
+          //    pinning on the header (this is what regressed after v1).
+          //  * Only the LAST fragment may be:
+          //        - a text node whose textContent we update in place, OR
+          //        - an incomplete (still-streaming) code block whose <code>
+          //          textContent we update in place.
+          //    Finished code blocks are created once and then left alone.
+          //
+          // This preserves the pinned copy button from v1 AND lets the user
+          // copy any finished code block while the AI keeps generating.
+          function renderMessageContent(messageDiv, content) {
+              const fragments = detectAndFormatCode(content);
+
+              let cursor = messageDiv.firstChild;
+              let i = 0;
+
+              while (i < fragments.length) {
+                  const fragment = fragments[i];
+
+                  if (fragment.type === 'code') {
+                      const existing = (cursor && cursor.nodeType === 1 && cursor.classList && cursor.classList.contains('code-block'))
+                          ? cursor
+                          : null;
+
+                      if (fragment.isComplete) {
+                          if (existing && existing.dataset.complete === '1') {
+                              // Already a finished block: leave it alone (never re-append).
+                              // Only refresh label/code if content truly changed.
+                              const langEl = existing.querySelector(':scope > .code-header > .code-language-label');
+                              const nextLang = fragment.language || 'code';
+                              if (langEl && langEl.textContent !== nextLang) {
+                                  langEl.textContent = nextLang;
+                              }
+                              const codeEl = existing.querySelector(':scope > .code-content > code');
+                              if (codeEl && codeEl.textContent !== fragment.content) {
+                                  codeEl.textContent = fragment.content;
+                              }
+                              cursor = cursor.nextSibling;
+                          } else if (existing) {
+                              // Streaming block just finished: replace it once.
+                              const finalized = buildCodeBlockNode(fragment.language, fragment.content, true);
+                              messageDiv.replaceChild(finalized, existing);
+                              cursor = finalized.nextSibling;
+                          } else {
+                              const node = buildCodeBlockNode(fragment.language, fragment.content, true);
+                              messageDiv.insertBefore(node, cursor || null);
+                              cursor = node.nextSibling;
+                          }
+                      } else {
+                          // Incomplete (still-streaming) code block.
+                          if (existing && existing.dataset.complete === '0') {
+                              // Update in place — DO NOT touch position in DOM.
+                              const langEl = existing.querySelector(':scope > .code-header > .code-language-label');
+                              const nextLang = fragment.language || 'code';
+                              if (langEl && langEl.textContent !== nextLang) {
+                                  langEl.textContent = nextLang;
+                              }
+                              const codeEl = existing.querySelector(':scope > .code-content > code');
+                              if (codeEl && codeEl.textContent !== fragment.content) {
+                                  codeEl.textContent = fragment.content;
+                              }
+                              cursor = cursor.nextSibling;
+                          } else {
+                              const node = buildCodeBlockNode(fragment.language, fragment.content, false);
+                              messageDiv.insertBefore(node, cursor || null);
+                              cursor = node.nextSibling;
+                          }
+                      }
+                  } else {
+                      // Plain text fragment.
+                      if (cursor && cursor.nodeType === 3) {
+                          if (cursor.textContent !== fragment.content) {
+                              cursor.textContent = fragment.content;
+                          }
+                          cursor = cursor.nextSibling;
+                      } else {
+                          const textNode = document.createTextNode(fragment.content);
+                          messageDiv.insertBefore(textNode, cursor || null);
+                          cursor = textNode.nextSibling;
+                      }
+                  }
+
+                  i++;
+              }
+
+              // Trim any trailing nodes left over from a previous render that
+              // no longer correspond to a fragment.
+              while (cursor) {
+                  const next = cursor.nextSibling;
+                  messageDiv.removeChild(cursor);
+                  cursor = next;
+              }
+
+              // Keep the per-message copy button present and up to date,
+              // without re-appending it every frame (which would break its
+              // hover/click reliability during streaming).
+              let bubbleCopy = null;
+              for (let n = messageDiv.firstChild; n; n = n.nextSibling) {
+                  if (n.nodeType === 1 && n.classList && n.classList.contains('message-copy-button')) {
+                      bubbleCopy = n;
+                      break;
+                  }
+              }
+              if (!bubbleCopy) {
+                  addMessageCopyButton(messageDiv, content);
+              } else {
+                  bubbleCopy.onclick = function (e) {
+                      e.stopPropagation();
+                      navigator.clipboard.writeText(content).then(function () {
+                          bubbleCopy.textContent = 'Copied!';
+                          bubbleCopy.classList.add('copied');
+                          setTimeout(function () {
+                              bubbleCopy.textContent = 'Copy';
+                              bubbleCopy.classList.remove('copied');
+                          }, 2000);
+                      });
+                  };
+              }
           }
           
           function finalizeSessionStream(sessionId, fullResponse) {
