@@ -2,6 +2,12 @@ import https from 'https';
 
 const brasilDateTime = () => new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
 
+/** Recursively freezes the pricing table so it cannot drift at runtime. */
+const deepFreeze = (o) => {
+    for (const v of Object.values(o)) if (v && typeof v === "object") deepFreeze(v);
+    return Object.freeze(o);
+};
+
 class ColorText {
     static red(text) {
         return `\x1b[31m${text}\x1b[0m`; // Red text
