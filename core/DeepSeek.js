@@ -134,14 +134,24 @@ class DeepSeek {
      */
     static Pricing = {
         'deepseek-v4-flash': {
-            input_cache_hit: 0.0028,
-            input_cache_miss: 0.14,
-            output: 0.28
+            input_cache_hit: 0.003,
+            input_cache_miss: 0.15,
+            output: 0.6,
+            peak: {
+                input_cache_hit: 0.006,
+                input_cache_miss: 0.3,
+                output: 1.2
+            }
         },
         'deepseek-v4-pro': {
-            input_cache_hit: 0.0145,
-            input_cache_miss: 1.74,
-            output: 3.48
+            input_cache_hit: 0.022,
+            input_cache_miss: 0.66,
+            output: 1.98,
+            peak: {
+                input_cache_hit: 0.044,
+                input_cache_miss: 1.32,
+                output: 3.96
+            }
         }
     };
 
@@ -187,6 +197,33 @@ class DeepSeek {
     ]
 
     /**
+     * Determines whether the current time falls within DeepSeek's peak pricing hours,
+     * based on Beijing Time (UTC+8).
+     *
+     * Peak hours are 01:00 - 04:00 and 06:00 - 10:00 Beijing Time, Monday through Friday.
+     * All other hours (including weekends) are off-peak.
+     *
+     * @private
+     * @returns {boolean} True if the current time is within a peak pricing window.
+     */
+    _isPeakTime() {
+        const parts = new Intl.DateTimeFormat('en-US', {
+            timeZone: 'Asia/Shanghai',
+            weekday: 'short',
+            hour: '2-digit',
+            hourCycle: 'h23'
+        }).formatToParts(new Date());
+
+        const weekday = parts.find(p => p.type === 'weekday')?.value;
+        const hour = parseInt(parts.find(p => p.type === 'hour')?.value, 10);
+
+        const isWeekday = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'].includes(weekday);
+        const isPeakHour = (hour >= 1 && hour < 4) || (hour >= 6 && hour < 10);
+
+        return isWeekday && isPeakHour;
+    }
+
+    /**
      * Calculates the estimated cost based on token usage and model pricing.
      * 
      * @private
@@ -202,15 +239,17 @@ class DeepSeek {
         const pricing = DeepSeek.Pricing[model];
         if (!pricing) return 0;
 
+        const rates = this._isPeakTime() ? pricing.peak : pricing;
+
         const cacheHitTokens = usage.prompt_cache_hit_tokens || 0;
         const cacheMissTokens = usage.prompt_cache_miss_tokens !== undefined 
             ? usage.prompt_cache_miss_tokens 
             : (usage.prompt_tokens - cacheHitTokens);
         const outputTokens = usage.completion_tokens || 0;
 
-        const cacheHitCost = (cacheHitTokens / 1000000) * pricing.input_cache_hit;
-        const cacheMissCost = (cacheMissTokens / 1000000) * pricing.input_cache_miss;
-        const outputCost = (outputTokens / 1000000) * pricing.output;
+        const cacheHitCost = (cacheHitTokens / 1000000) * rates.input_cache_hit;
+        const cacheMissCost = (cacheMissTokens / 1000000) * rates.input_cache_miss;
+        const outputCost = (outputTokens / 1000000) * rates.output;
 
         return cacheHitCost + cacheMissCost + outputCost;
     }
