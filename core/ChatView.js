@@ -289,6 +289,24 @@ class ChatView {
               color: var(--text);
               border-bottom-left-radius: 6px;
           }
+          .ai-message.thinking {
+              display: flex;
+              align-items: center;
+              gap: 10px;
+              padding-bottom: 12px;
+          }
+          .spinner {
+              display: inline-block;
+              width: 16px;
+              height: 16px;
+              border: 2px solid rgba(125, 131, 143, .35);
+              border-top-color: var(--accent);
+              border-radius: 50%;
+              animation: spin .8s linear infinite;
+          }
+          @keyframes spin {
+              to { transform: rotate(360deg); }
+          }
 
           /* ---------- Composer ---------- */
           .message-input {
@@ -522,6 +540,10 @@ class ChatView {
               .scroll-to-bottom {
                   transition: none;
               }
+              .spinner {
+                  animation: none;
+                  border-top-color: var(--muted);
+              }
           }
           @media (max-width: 820px) {
               .container {
@@ -663,23 +685,49 @@ class ChatView {
               return runtimeSessions.get(sessionId);
           }
 
+          // In-memory authoritative copy of sessions during this page load.
+          // localStorage is used only as best-effort persistence across reloads.
+          // This guarantees that big messages (which may exceed the localStorage
+          // quota and fail to persist) are never lost when switching sessions.
+          let sessionsCache = null;
+
           function loadSessionsStore() {
+              if (sessionsCache) return sessionsCache;
               try {
                   const raw = localStorage.getItem(STORAGE_KEY);
-                  if (!raw) return { sessions: [], activeId: null };
+                  if (!raw) { sessionsCache = { sessions: [], activeId: null }; return sessionsCache; }
                   const parsed = JSON.parse(raw);
-                  if (!parsed || !Array.isArray(parsed.sessions)) return { sessions: [], activeId: null };
-                  return parsed;
+                  if (!parsed || !Array.isArray(parsed.sessions)) { sessionsCache = { sessions: [], activeId: null }; return sessionsCache; }
+                  sessionsCache = parsed;
+                  return sessionsCache;
               } catch (e) {
-                  return { sessions: [], activeId: null };
+                  sessionsCache = { sessions: [], activeId: null };
+                  return sessionsCache;
               }
           }
 
           function saveSessionsStore(store) {
+              // Always update the in-memory source of truth first.
+              sessionsCache = store;
               try {
                   localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
               } catch (e) {
                   console.error('Failed to save sessions:', e);
+                  // Quota exceeded (e.g. a very big message) – try trimming the
+                  // oldest sessions so at least the most recent state persists.
+                  // The in-memory cache above still retains everything for this
+                  // page load, so nothing is lost while the tab stays open.
+                  try {
+                      const keep = Math.max(1, Math.floor(store.sessions.length / 2));
+                      const trimmed = {
+                          sessions: store.sessions.slice(0, keep),
+                          activeId: store.activeId
+                      };
+                      localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmed));
+                      console.warn('Trimmed sessions to fit storage quota');
+                  } catch (e2) {
+                      console.error('Still failed to save sessions after trimming:', e2);
+                  }
               }
           }
 
@@ -853,7 +901,9 @@ class ChatView {
                   }
               });
 
-              // If this session is still streaming, re-attach the live AI bubble
+              // If this session is still streaming, re-attach the live AI bubble.
+              // If no content has arrived yet, re-show the "thinking" spinner so
+              // the loading state is not lost when switching away and back.
               if (rt.streaming) {
                   if (rt.fullContent) {
                       const liveDiv = document.createElement('div');
@@ -863,6 +913,16 @@ class ChatView {
                       rt.aiDiv = liveDiv;
                       aiMessageDiv = liveDiv;
                       aiFullContent = rt.fullContent;
+                  } else {
+                      const thinkingDiv = document.createElement('div');
+                      thinkingDiv.classList.add('message', 'ai-message', 'thinking');
+                      const thinkingSpinner = document.createElement('span');
+                      thinkingSpinner.className = 'spinner';
+                      thinkingDiv.appendChild(thinkingSpinner);
+                      container.appendChild(thinkingDiv);
+                      rt.aiDiv = thinkingDiv;
+                      aiMessageDiv = thinkingDiv;
+                      aiFullContent = '';
                   }
               }
 
@@ -1254,6 +1314,14 @@ class ChatView {
                   rt.reader = null;
               }
               if (currentSessionId === sessionId) {
+                  // If no content was ever received, remove the thinking placeholder
+                  // so the spinner does not hang forever after a failed stream.
+                  if ((!fullResponse || fullResponse.length === 0) && rt && rt.aiDiv) {
+                      if (rt.aiDiv.parentNode) {
+                          rt.aiDiv.parentNode.removeChild(rt.aiDiv);
+                      }
+                      rt.aiDiv = null;
+                  }
                   aiMessageDiv = null;
                   aiFullContent = '';
                   syncComposerState();
@@ -1364,6 +1432,9 @@ class ChatView {
               });
             })
             .then(function(response) {
+              if (!response.ok) {
+                throw new Error('HTTP ' + response.status);
+              }
               backendSyncedSessions.add(sessionId);
               const reader = response.body.getReader();
               rt.reader = reader;
@@ -1432,8 +1503,22 @@ class ChatView {
             })
             .catch(function(error) {
               console.error('Error:', error);
+              // Mark the session as needing resync. On the next send we will
+              // POST /reset and send the full transcript as a single message so
+              // the AI still receives full context after a server restart or a
+              // dropped connection.
+              backendSyncedSessions.delete(sessionId);
               if (rt.streaming) {
                   finalizeSessionStream(sessionId, rt.fullContent);
+              }
+              // If we're viewing this session and got nothing back, show a
+              // visible error so the user isn't left looking at an empty bubble.
+              if (currentSessionId === sessionId && (!rt.fullContent || rt.fullContent.length === 0)) {
+                  const errDiv = document.createElement('div');
+                  errDiv.classList.add('message', 'ai-message');
+                  errDiv.textContent = "⚠️ Unable to get a response. Please try again.";
+                  chatMessages.appendChild(errDiv);
+                  scrollToBottom();
               }
             });
           }
