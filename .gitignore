@@ -1,4 +1,5 @@
 node_modules
+struct_parts
 models
 llama.cpp
 test.js

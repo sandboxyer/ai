@@ -420,6 +420,49 @@ class ChatView {
               }
           }
           
+          /* ---------- Action buttons (resend / continue) ---------- */
+          .action-button {
+              display: inline-flex;
+              align-items: center;
+              gap: 4px;
+              padding: 3px 10px;
+              border: 1px solid var(--border);
+              border-radius: 6px;
+              background: var(--surface);
+              color: var(--text);
+              font-family: inherit;
+              font-size: 11px;
+              font-weight: 500;
+              line-height: 1.5;
+              cursor: pointer;
+              transition: background-color .16s ease, border-color .16s ease, color .16s ease;
+          }
+          .action-button:hover {
+              background: var(--accent);
+              color: #ffffff;
+              border-color: var(--accent);
+          }
+          .stuck-controls,
+          .error-controls {
+              display: flex;
+              align-items: center;
+              gap: 8px;
+              margin-top: 8px;
+              padding: 6px 10px;
+              border-radius: 8px;
+              font-size: 12px;
+          }
+          .stuck-controls {
+              background: rgba(255, 193, 7, .12);
+              border: 1px solid rgba(255, 193, 7, .35);
+              color: #8a6d00;
+          }
+          .error-controls {
+              background: rgba(208, 52, 44, .08);
+              border: 1px solid rgba(208, 52, 44, .3);
+              color: #b02520;
+          }
+          
           /* ---------- Code blocks ---------- */
           .code-block {
               margin: 12px 0 6px;
@@ -924,6 +967,13 @@ class ChatView {
                       aiMessageDiv = thinkingDiv;
                       aiFullContent = '';
                   }
+                  if (rt.stuck) {
+                      if (rt.fullContent && rt.fullContent.length > 0) {
+                          addStuckControls(rt.aiDiv, sessionId);
+                      } else {
+                          addResendControls(rt.aiDiv, sessionId);
+                      }
+                  }
               }
 
               scrollToBottom();
@@ -1298,29 +1348,451 @@ class ChatView {
                   };
               }
           }
-          
-          function finalizeSessionStream(sessionId, fullResponse) {
+
+          // Throttle DOM updates during streaming: many tokens can arrive per
+          // animation frame, and calling renderMessageContent for every single
+          // token is O(n^2) and blocks the main thread for big responses.
+          let pendingRenderSessions = new Set();
+          function scheduleRender(sessionId) {
+              if (pendingRenderSessions.has(sessionId)) return;
+              pendingRenderSessions.add(sessionId);
+              requestAnimationFrame(function () {
+                  pendingRenderSessions.delete(sessionId);
+                  const rt = runtimeSessions.get(sessionId);
+                  if (!rt) return;
+                  if (currentSessionId !== sessionId) return;
+                  
+                  if (!rt.aiDiv || !document.body.contains(rt.aiDiv)) {
+                      const div = document.createElement('div');
+                      div.classList.add('message', 'ai-message');
+                      chatMessages.appendChild(div);
+                      rt.aiDiv = div;
+                      aiMessageDiv = div;
+                  }
+                  
+                  if (rt.aiDiv.classList.contains('thinking')) {
+                      rt.aiDiv.classList.remove('thinking');
+                  }
+                  renderMessageContent(rt.aiDiv, rt.fullContent);
+                  aiFullContent = rt.fullContent;
+                  if (isAutoScrollLocked) {
+                      scrollToBottom();
+                  }
+              });
+          }
+
+          // Watchdog: if a stream produces no tokens for this long, mark it
+          // "stuck" and offer the user a Continue button.
+          const STUCK_TIMEOUT = 60000;
+
+          function resetStuckTimer(sessionId) {
+              const rt = runtimeSessions.get(sessionId);
+              if (!rt) return;
+              if (rt.stuckTimer) clearTimeout(rt.stuckTimer);
+              rt.stuckTimer = setTimeout(function () {
+                  const rt2 = runtimeSessions.get(sessionId);
+                  if (!rt2 || !rt2.streaming) return;
+                  rt2.stuck = true;
+                  rt2.continuing = false; // allow retry if this was a continue request
+                  if (currentSessionId === sessionId && rt2.aiDiv) {
+                      if (rt2.fullContent && rt2.fullContent.length > 0) {
+                          addStuckControls(rt2.aiDiv, sessionId);
+                      } else {
+                          addResendControls(rt2.aiDiv, sessionId);
+                      }
+                  }
+              }, STUCK_TIMEOUT);
+          }
+
+          function addStuckControls(aiDiv, sessionId) {
+              if (!aiDiv) return;
+              const existing = aiDiv.querySelector('.stuck-controls');
+              if (existing) existing.remove();
+
+              const controls = document.createElement('div');
+              controls.className = 'stuck-controls';
+
+              const span = document.createElement('span');
+              span.textContent = '⚠️ Generation appears stuck';
+              controls.appendChild(span);
+
+              const btn = document.createElement('button');
+              btn.className = 'action-button';
+              btn.textContent = '▶ Continue';
+              btn.onclick = function (e) {
+                  e.stopPropagation();
+                  continueGeneration(sessionId);
+              };
+              controls.appendChild(btn);
+
+              aiDiv.appendChild(controls);
+          }
+
+          function addResendControls(aiDiv, sessionId) {
+              if (!aiDiv) return;
+              if (aiDiv.classList.contains('thinking')) {
+                  aiDiv.classList.remove('thinking');
+                  aiDiv.innerHTML = '';
+              }
+              const existing = aiDiv.querySelector('.error-controls, .stuck-controls');
+              if (existing) existing.remove();
+
+              const controls = document.createElement('div');
+              controls.className = 'error-controls';
+
+              const span = document.createElement('span');
+              span.textContent = '⚠️ No response received.';
+              controls.appendChild(span);
+
+              const btn = document.createElement('button');
+              btn.className = 'action-button';
+              btn.textContent = '↻ Resend';
+              btn.onclick = function (e) {
+                  e.stopPropagation();
+                  resendLastMessage(sessionId);
+              };
+              controls.appendChild(btn);
+
+              aiDiv.appendChild(controls);
+          }
+
+          function resendLastMessage(sessionId) {
               const store = loadSessionsStore();
               const session = store.sessions.find(function (s) { return s.id === sessionId; });
               if (!session) return;
+
+              let lastUserIdx = -1;
+              for (let i = session.messages.length - 1; i >= 0; i--) {
+                  if (session.messages[i].role === 'user') {
+                      lastUserIdx = i;
+                      break;
+                  }
+              }
+              if (lastUserIdx === -1) return;
+              // Only resend if no assistant message follows the user message
+              if (lastUserIdx < session.messages.length - 1) return;
+
+              const lastUserMsg = session.messages[lastUserIdx];
+              session.messages.splice(lastUserIdx, 1);
+              saveSessionsStore(store);
+
+              // Force resync so the backend sees a clean transcript on the retry
+              backendSyncedSessions.delete(sessionId);
+
+              if (currentSessionId === sessionId) {
+                  const rt = runtimeSessions.get(sessionId);
+                  if (rt && rt.aiDiv && rt.aiDiv.parentNode) {
+                      rt.aiDiv.parentNode.removeChild(rt.aiDiv);
+                  }
+                  if (rt) {
+                      rt.aiDiv = null;
+                      rt.fullContent = '';
+                      rt.streaming = false;
+                      rt.stuck = false;
+                      if (rt.stuckTimer) { clearTimeout(rt.stuckTimer); rt.stuckTimer = null; }
+                      if (rt.reader) { try { rt.reader.cancel(); } catch (e) {} rt.reader = null; }
+                  }
+
+                  // Remove the last user bubble from the DOM so we don't duplicate it
+                  const container = document.getElementById('chat-messages');
+                  const userBubbles = container.querySelectorAll('.user-message');
+                  if (userBubbles.length > 0) {
+                      userBubbles[userBubbles.length - 1].remove();
+                  }
+
+                  const input = document.getElementById('message-input');
+                  input.value = lastUserMsg.content;
+                  input.disabled = false;
+                  isGenerating = false;
+                  sendMessage();
+              }
+          }
+
+          let continueEpochCounter = 0;
+
+          function continueGeneration(sessionId) {
+              const rt = runtimeSessions.get(sessionId);
+              if (!rt) return;
+              if (rt.continuing) return;
+
+              const myEpoch = ++continueEpochCounter;
+              rt.continuing = true;
+              rt.continueEpoch = myEpoch;
+
+              function isStale() {
+                  return rt.continueEpoch !== myEpoch;
+              }
+
+              // Cancel the stuck reader deliberately; the catch handlers below
+              // check intentionalCancel so the cancellation doesn't surface as an
+              // error UI.
+              if (rt.reader) {
+                  rt.intentionalCancel = true;
+                  try { rt.reader.cancel(); } catch (e) {}
+              }
+
+              rt.streaming = false;
+              rt.stuck = false;
+              if (rt.stuckTimer) { clearTimeout(rt.stuckTimer); rt.stuckTimer = null; }
+
+              if (rt.aiDiv) {
+                  const controls = rt.aiDiv.querySelector('.stuck-controls, .error-controls');
+                  if (controls) controls.remove();
+              }
+
+              // Empty partial → fall back to a plain resend
+              if (!rt.fullContent || rt.fullContent.length === 0) {
+                  rt.continuing = false;
+                  resendLastMessage(sessionId);
+                  return;
+              }
+
+              const store = loadSessionsStore();
+              const session = store.sessions.find(function (s) { return s.id === sessionId; });
+              if (!session) {
+                  rt.continuing = false;
+                  return;
+              }
+
+              // Build the transcript with the partial assistant content as the
+              // last assistant turn so the model knows where to continue from.
+              const parts = [];
+              session.messages.forEach(function (m) {
+                  const role = m.role === 'user' ? 'User' : 'Assistant';
+                  parts.push(role + ': ' + m.content);
+              });
+              parts.push('Assistant: ' + rt.fullContent);
+              parts.push('User: Continue exactly from where you left off. Do not repeat anything you already said.');
+              const transcript = parts.join('\n\n');
+
+              backendSyncedSessions.delete(sessionId);
+
+              rt.streaming = true;
+              isGenerating = true;
+              const input = document.getElementById('message-input');
+              if (input) input.disabled = true;
+
+              window.SESSION_ID = sessionId;
+
+              function finalizeContinue() {
+                  rt.streaming = false;
+                  rt.reader = null;
+                  if (rt.stuckTimer) { clearTimeout(rt.stuckTimer); rt.stuckTimer = null; }
+
+                  // Only commit if this continue request is still the latest one
+                  if (isStale()) {
+                      return;
+                  }
+
+                  const store2 = loadSessionsStore();
+                  const session2 = store2.sessions.find(function (s) { return s.id === sessionId; });
+                  if (session2 && rt.fullContent && rt.fullContent.length > 0) {
+                      session2.messages.push({ role: 'assistant', content: rt.fullContent });
+                      session2.updatedAt = Date.now();
+                      saveSessionsStore(store2);
+                  }
+
+                  rt.continuing = false;
+
+                  if (currentSessionId === sessionId) {
+                      if (rt.aiDiv && rt.aiDiv.parentNode) {
+                          if (rt.aiDiv.classList.contains('thinking')) {
+                              rt.aiDiv.classList.remove('thinking');
+                          }
+                          renderMessageContent(rt.aiDiv, rt.fullContent);
+                      }
+                      aiFullContent = '';
+                      syncComposerState();
+                      renderSessionList();
+                  }
+              }
+
+              fetch('/reset', {
+                  method: 'POST',
+                  headers: { 'X-Session-Id': sessionId }
+              }).then(function () {
+                  return fetch('/message', {
+                      method: 'POST',
+                      headers: {
+                          'Content-Type': 'application/json',
+                          'X-Session-Id': sessionId
+                      },
+                      body: JSON.stringify({ message: transcript })
+                  });
+              }).then(function (response) {
+                  if (!response.ok) throw new Error('HTTP ' + response.status);
+                  if (isStale()) return;
+
+                  const reader = response.body.getReader();
+                  rt.reader = reader;
+                  const decoder = new TextDecoder();
+
+                  let sseBuffer = '';
+                  let streamDone = false;
+
+                  function processSSELine(line) {
+                      if (!line.startsWith('data: ')) return;
+                      const data = line.substring(6);
+                      if (data === '[DONE]') {
+                          streamDone = true;
+                          finalizeContinue();
+                          return;
+                      }
+                      try {
+                          const parsed = JSON.parse(data);
+                          if (parsed.content) {
+                              const contentWithLineBreaks = parsed.content.replace(/\\n/g, '\n');
+                              rt.fullContent += contentWithLineBreaks;
+
+                              if (rt.stuck) {
+                                  rt.stuck = false;
+                                  if (rt.aiDiv) {
+                                      const ctrl = rt.aiDiv.querySelector('.stuck-controls, .error-controls');
+                                      if (ctrl) ctrl.remove();
+                                  }
+                              }
+                              resetStuckTimer(sessionId);
+
+                              if (currentSessionId === sessionId) {
+                                  scheduleRender(sessionId);
+                              }
+                          }
+                      } catch (e) {
+                          console.error('Error parsing JSON:', e, 'Data:', data);
+                      }
+                  }
+
+                  function processStream(result) {
+                      if (result.done) {
+                          let idx;
+                          while ((idx = sseBuffer.indexOf('\n\n')) !== -1) {
+                              const line = sseBuffer.substring(0, idx);
+                              sseBuffer = sseBuffer.substring(idx + 2);
+                              processSSELine(line);
+                              if (streamDone) return;
+                          }
+                          if (sseBuffer.trim()) processSSELine(sseBuffer);
+                          if (rt.streaming && !streamDone) {
+                              finalizeContinue();
+                          }
+                          return;
+                      }
+                      const chunk = decoder.decode(result.value, { stream: true });
+                      sseBuffer += chunk;
+                      let idx;
+                      while ((idx = sseBuffer.indexOf('\n\n')) !== -1) {
+                          const line = sseBuffer.substring(0, idx);
+                          sseBuffer = sseBuffer.substring(idx + 2);
+                          processSSELine(line);
+                          if (streamDone) return;
+                      }
+                      if (streamDone) return;
+                      return reader.read().then(processStream);
+                  }
+
+                  resetStuckTimer(sessionId);
+                  return reader.read().then(processStream);
+              }).catch(function (error) {
+                  if (rt.intentionalCancel) {
+                      rt.intentionalCancel = false;
+                      return;
+                  }
+                  if (isStale()) return;
+                  console.error('Continue error:', error);
+                  backendSyncedSessions.delete(sessionId);
+                  rt.streaming = false;
+                  rt.continuing = false;
+                  rt.reader = null;
+                  if (rt.stuckTimer) { clearTimeout(rt.stuckTimer); rt.stuckTimer = null; }
+
+                  if (currentSessionId === sessionId && rt.aiDiv && rt.aiDiv.parentNode) {
+                      if (rt.fullContent && rt.fullContent.length > 0) {
+                          if (rt.aiDiv.classList.contains('thinking')) {
+                              rt.aiDiv.classList.remove('thinking');
+                          }
+                          renderMessageContent(rt.aiDiv, rt.fullContent);
+                          rt.stuck = true;
+                          addStuckControls(rt.aiDiv, sessionId);
+                      } else {
+                          rt.aiDiv.classList.remove('thinking');
+                          rt.aiDiv.innerHTML = '';
+                          const errControls = document.createElement('div');
+                          errControls.className = 'error-controls';
+                          const msgSpan = document.createElement('span');
+                          msgSpan.textContent = '⚠️ Connection failed.';
+                          errControls.appendChild(msgSpan);
+                          const resendBtn = document.createElement('button');
+                          resendBtn.className = 'action-button';
+                          resendBtn.textContent = '↻ Resend';
+                          resendBtn.onclick = function (e) {
+                              e.stopPropagation();
+                              resendLastMessage(sessionId);
+                          };
+                          errControls.appendChild(resendBtn);
+                          rt.aiDiv.appendChild(errControls);
+                      }
+                  }
+                  syncComposerState();
+              });
+          }
+
+          // Finalize a stream: saves the assistant message when there is one,
+          // and otherwise shows either an error+resend UI (empty response) or a
+          // continue UI (partial response that was marked incomplete).
+          function finalizeSessionStream(sessionId, fullResponse, options) {
+              options = options || {};
+              const incomplete = options.incomplete || false;
+              const errorMessage = options.errorMessage || null;
+
+              const store = loadSessionsStore();
+              const session = store.sessions.find(function (s) { return s.id === sessionId; });
+              if (!session) return;
+
+              const rt = runtimeSessions.get(sessionId);
+              if (rt && rt.stuckTimer) { clearTimeout(rt.stuckTimer); rt.stuckTimer = null; }
+              if (rt) rt.stuck = false;
+
               if (fullResponse && fullResponse.length > 0) {
                   session.messages.push({ role: 'assistant', content: fullResponse });
                   session.updatedAt = Date.now();
                   saveSessionsStore(store);
               }
-              const rt = runtimeSessions.get(sessionId);
+
               if (rt) {
                   rt.streaming = false;
                   rt.reader = null;
               }
+
               if (currentSessionId === sessionId) {
-                  // If no content was ever received, remove the thinking placeholder
-                  // so the spinner does not hang forever after a failed stream.
-                  if ((!fullResponse || fullResponse.length === 0) && rt && rt.aiDiv) {
-                      if (rt.aiDiv.parentNode) {
-                          rt.aiDiv.parentNode.removeChild(rt.aiDiv);
+                  const aiDiv = rt && rt.aiDiv;
+                  if (aiDiv && aiDiv.parentNode) {
+                      if (!fullResponse || fullResponse.length === 0) {
+                          aiDiv.classList.remove('thinking');
+                          aiDiv.innerHTML = '';
+                          const errControls = document.createElement('div');
+                          errControls.className = 'error-controls';
+                          const msgSpan = document.createElement('span');
+                          msgSpan.textContent = errorMessage || '⚠️ No response received.';
+                          errControls.appendChild(msgSpan);
+                          const resendBtn = document.createElement('button');
+                          resendBtn.className = 'action-button';
+                          resendBtn.textContent = '↻ Resend';
+                          resendBtn.onclick = function (e) {
+                              e.stopPropagation();
+                              resendLastMessage(sessionId);
+                          };
+                          errControls.appendChild(resendBtn);
+                          aiDiv.appendChild(errControls);
+                      } else {
+                          if (aiDiv.classList.contains('thinking')) {
+                              aiDiv.classList.remove('thinking');
+                          }
+                          renderMessageContent(aiDiv, fullResponse);
+                          if (incomplete) {
+                              rt.stuck = true;
+                              addStuckControls(aiDiv, sessionId);
+                          }
                       }
-                      rt.aiDiv = null;
                   }
                   aiMessageDiv = null;
                   aiFullContent = '';
@@ -1376,7 +1848,7 @@ class ChatView {
             // Does the backend already know this session's history during this
             // page load? If not, we must reset + send the full transcript so the
             // AI receives the entire conversation after a server restart.
-            const needsSync = !backendSyncedSessions.has(sessionId);
+            let needsSync = !backendSyncedSessions.has(sessionId);
 
             appendMessage(message, 'user');
             input.value = '';
@@ -1407,28 +1879,47 @@ class ChatView {
             // upcoming /reset and /message requests.
             window.SESSION_ID = sessionId;
 
-            let initPromise;
-            if (needsSync) {
-              initPromise = fetch('/reset', {
+            // If we previously synced this session during this page load, verify
+            // the backend still holds it. A server restart wipes in-memory sessions,
+            // so this check detects that and forces a transcript resend.
+            let statusCheck;
+            if (!needsSync) {
+              statusCheck = fetch('/session-status', {
                 method: 'POST',
                 headers: { 'X-Session-Id': sessionId }
-              });
+              }).then(function (r) { return r.json(); })
+                .then(function (data) { return !!data.existed; })
+                .catch(function () { return false; });
             } else {
-              initPromise = Promise.resolve();
+              statusCheck = Promise.resolve(false);
             }
 
-            initPromise.then(function() {
-              let bodyMessage = message;
-              if (needsSync && historyBeforeSend.length > 0) {
-                bodyMessage = buildTranscript(historyBeforeSend, message);
+            statusCheck.then(function (existed) {
+              if (!existed) {
+                needsSync = true;
               }
-              return fetch('/message', {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  'X-Session-Id': sessionId
-                },
-                body: JSON.stringify({ message: bodyMessage })
+              let initPromise;
+              if (needsSync) {
+                initPromise = fetch('/reset', {
+                  method: 'POST',
+                  headers: { 'X-Session-Id': sessionId }
+                });
+              } else {
+                initPromise = Promise.resolve();
+              }
+              return initPromise.then(function () {
+                let bodyMessage = message;
+                if (needsSync && historyBeforeSend.length > 0) {
+                  bodyMessage = buildTranscript(historyBeforeSend, message);
+                }
+                return fetch('/message', {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    'X-Session-Id': sessionId
+                  },
+                  body: JSON.stringify({ message: bodyMessage })
+                });
               });
             })
             .then(function(response) {
@@ -1440,85 +1931,111 @@ class ChatView {
               rt.reader = reader;
               const decoder = new TextDecoder();
               
-              function processStream(result) {
-                if (result.done) {
+              // Buffer partial SSE lines across network chunks. Without this,
+              // large streaming responses lose tokens whenever a chunk boundary
+              // lands in the middle of a data event.
+              let sseBuffer = '';
+              let streamDone = false;
+
+              function processSSELine(line) {
+                if (!line.startsWith('data: ')) return;
+                const data = line.substring(6);
+
+                if (data === '[DONE]') {
+                  streamDone = true;
                   if (rt.streaming) {
                       finalizeSessionStream(sessionId, rt.fullContent);
                   }
                   return;
                 }
-                
-                const chunk = decoder.decode(result.value, { stream: true });
-                const lines = chunk.split('\n\n');
-                
-                for (let i = 0; i < lines.length; i++) {
-                  const line = lines[i];
-                  if (line.startsWith('data: ')) {
-                    const data = line.substring(6);
-                    
-                    if (data === '[DONE]') {
-                      if (rt.streaming) {
-                          finalizeSessionStream(sessionId, rt.fullContent);
-                      }
-                      return;
-                    }
-                    
-                    try {
-                      const parsed = JSON.parse(data);
-                      if (parsed.content) {
-                        const contentWithLineBreaks = parsed.content.replace(/\\n/g, '\n');
-                        rt.fullContent += contentWithLineBreaks;
 
-                        // Only touch the DOM if the user is still viewing this session
-                        if (currentSessionId === sessionId) {
-                            aiFullContent = rt.fullContent;
-                            if (rt.aiDiv && document.body.contains(rt.aiDiv)) {
-                                if (rt.aiDiv.classList.contains('thinking')) {
-                                    rt.aiDiv.classList.remove('thinking');
-                                }
-                                renderMessageContent(rt.aiDiv, rt.fullContent);
-                            } else {
-                                const div = document.createElement('div');
-                                div.classList.add('message', 'ai-message');
-                                chatMessages.appendChild(div);
-                                renderMessageContent(div, rt.fullContent);
-                                rt.aiDiv = div;
-                                aiMessageDiv = div;
-                            }
-                            if (isAutoScrollLocked) {
-                                scrollToBottom();
-                            }
+                try {
+                  const parsed = JSON.parse(data);
+                  if (parsed.content) {
+                    const contentWithLineBreaks = parsed.content.replace(/\\n/g, '\n');
+                    rt.fullContent += contentWithLineBreaks;
+
+                    // Clear any stuck indicator — we just received a new token
+                    if (rt.stuck) {
+                        rt.stuck = false;
+                        if (rt.aiDiv) {
+                            const ctrl = rt.aiDiv.querySelector('.stuck-controls, .error-controls');
+                            if (ctrl) ctrl.remove();
                         }
-                      }
-                    } catch (e) {
-                      console.error('Error parsing JSON:', e, 'Data:', data);
+                    }
+
+                    resetStuckTimer(sessionId);
+
+                    // Only touch the DOM if the user is still viewing this session
+                    if (currentSessionId === sessionId) {
+                        scheduleRender(sessionId);
                     }
                   }
+                } catch (e) {
+                  console.error('Error parsing JSON:', e, 'Data:', data);
                 }
-                
+              }
+
+              function processStream(result) {
+                if (result.done) {
+                  // Flush any remaining buffered events
+                  let idx;
+                  while ((idx = sseBuffer.indexOf('\n\n')) !== -1) {
+                    const line = sseBuffer.substring(0, idx);
+                    sseBuffer = sseBuffer.substring(idx + 2);
+                    processSSELine(line);
+                    if (streamDone) return;
+                  }
+                  if (sseBuffer.trim()) {
+                    processSSELine(sseBuffer);
+                    sseBuffer = '';
+                  }
+                  if (rt.streaming) {
+                    // Stream ended without a [DONE] marker: content is partial.
+                    // Mark for resync on next send so the backend stays aligned.
+                    backendSyncedSessions.delete(sessionId);
+                    finalizeSessionStream(sessionId, rt.fullContent, { incomplete: true });
+                  }
+                  return;
+                }
+
+                const chunk = decoder.decode(result.value, { stream: true });
+                sseBuffer += chunk;
+
+                let idx;
+                while ((idx = sseBuffer.indexOf('\n\n')) !== -1) {
+                  const line = sseBuffer.substring(0, idx);
+                  sseBuffer = sseBuffer.substring(idx + 2);
+                  processSSELine(line);
+                  if (streamDone) return;
+                }
+
+                if (streamDone) return;
                 return reader.read().then(processStream);
               }
-              
+
+              resetStuckTimer(sessionId);
               return reader.read().then(processStream);
             })
             .catch(function(error) {
-              console.error('Error:', error);
-              // Mark the session as needing resync. On the next send we will
-              // POST /reset and send the full transcript as a single message so
-              // the AI still receives full context after a server restart or a
-              // dropped connection.
-              backendSyncedSessions.delete(sessionId);
-              if (rt.streaming) {
-                  finalizeSessionStream(sessionId, rt.fullContent);
+              // Intentional cancel from continueGeneration: swallow quietly.
+              if (rt.intentionalCancel) {
+                  rt.intentionalCancel = false;
+                  return;
               }
-              // If we're viewing this session and got nothing back, show a
-              // visible error so the user isn't left looking at an empty bubble.
-              if (currentSessionId === sessionId && (!rt.fullContent || rt.fullContent.length === 0)) {
-                  const errDiv = document.createElement('div');
-                  errDiv.classList.add('message', 'ai-message');
-                  errDiv.textContent = "⚠️ Unable to get a response. Please try again.";
-                  chatMessages.appendChild(errDiv);
-                  scrollToBottom();
+              console.error('Error:', error);
+              // Mark the session as needing resync so the next send replays the
+              // full transcript and the backend state stays aligned.
+              backendSyncedSessions.delete(sessionId);
+              if (rt && rt.stuckTimer) {
+                  clearTimeout(rt.stuckTimer);
+                  rt.stuckTimer = null;
+              }
+              if (rt.streaming) {
+                  finalizeSessionStream(sessionId, rt.fullContent, {
+                      incomplete: true,
+                      errorMessage: '⚠️ Connection error. Please try again.'
+                  });
               }
             });
           }

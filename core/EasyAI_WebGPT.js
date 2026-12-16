@@ -37,6 +37,10 @@ class EasyAI_WebGPT {
     // Store the token for later use in requests
     this.easyai_token = config.easyai_token || null;
     
+    // Instance ID — changes on every server start. Used by the frontend to
+    // detect that the backend restarted and in-memory sessions were lost.
+    this.instanceId = crypto.randomBytes(8).toString('hex');
+    
     // Session store - each session has its own Chat and messages array
     this.sessions = new Map();
     
@@ -132,6 +136,7 @@ class EasyAI_WebGPT {
             <script>
               // Store session ID for all subsequent requests
               window.SESSION_ID = '${sessionId}';
+              window.SERVER_INSTANCE_ID = '${this.instanceId}';
               // Override fetch to include session ID in all POST requests
               const originalFetch = window.fetch;
               window.fetch = function(url, options = {}) {
@@ -289,6 +294,17 @@ class EasyAI_WebGPT {
             res.end(JSON.stringify({ error: 'Internal server error' }));
           }
         });
+      } else if (req.method === 'POST' && req.url === '/session-status') {
+        try {
+          const sessionId = req.headers['x-session-id'];
+          const existed = !!(sessionId && this.sessions.has(sessionId));
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ existed: existed }));
+        } catch (error) {
+          console.error('Error checking session status:', error);
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Internal server error' }));
+        }
       } else {
         res.writeHead(404);
         res.end('Not Found');
