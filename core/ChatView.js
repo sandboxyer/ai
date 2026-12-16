@@ -1318,6 +1318,17 @@ class ChatView {
             aiFullContent = '';
             aiMessageDiv = null;
             scrollToBottomBtn.classList.remove('visible');
+
+            // Show a thinking spinner in the AI bubble until the first token arrives.
+            const thinkingDiv = document.createElement('div');
+            thinkingDiv.classList.add('message', 'ai-message', 'thinking');
+            const thinkingSpinner = document.createElement('span');
+            thinkingSpinner.className = 'spinner';
+            thinkingDiv.appendChild(thinkingSpinner);
+            chatMessages.appendChild(thinkingDiv);
+            rt.aiDiv = thinkingDiv;
+            aiMessageDiv = thinkingDiv;
+            scrollToBottom();
             
             if (eventSource) {
               eventSource.close();
@@ -1391,6 +1402,9 @@ class ChatView {
                         if (currentSessionId === sessionId) {
                             aiFullContent = rt.fullContent;
                             if (rt.aiDiv && document.body.contains(rt.aiDiv)) {
+                                if (rt.aiDiv.classList.contains('thinking')) {
+                                    rt.aiDiv.classList.remove('thinking');
+                                }
                                 renderMessageContent(rt.aiDiv, rt.fullContent);
                             } else {
                                 const div = document.createElement('div');
