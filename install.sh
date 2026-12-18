@@ -2095,6 +2095,8 @@ show_help() {
   echo "  --movegit        Move .git directory to installation directory (default: excluded)"
   echo "  --sync           Sync models from caller's models directory to installation during update"
   echo "  --update-force   Force update without showing the update menu"
+  echo "  -u, --u, --update, -update  Aliases for --update-force"
+  echo "  -u, --u, --update, -update  Alias for --update-force"
   echo ""
   echo "BUILD EXAMPLES:"
   echo "  $0 --build                    Create build directory from last commit"
@@ -2978,7 +2980,7 @@ for arg in "$@"; do
         --message) BUILD_MESSAGE_MODE=true ;;
         --staged) BUILD_STAGED=true ;;
         --sync) SYNC_MODELS=true ;;
-        --update-force) UPDATE_FORCE=true ;;
+        --update-force|-u|--u|--update|-update) UPDATE_FORCE=true ;;
         --version) 
             BUILD_MODE=true
             BUILD_VERSION="latest"
@@ -2994,7 +2996,7 @@ for arg in "$@"; do
     esac
     
     # Handle --build with optional save name
-    if [ "$prev_arg" = "--build" ] && [ "$arg" != "--build" ] && [ "$arg" != "--tar" ] && [ "$arg" != "--config" ] && [ "$arg" != "--message" ] && [ "$arg" != "--staged" ] && [ "$arg" != "--sync" ] && [ "$arg" != "--update-force" ] && [ "$arg" != "--version" ] && [ "$arg" != "--log" ] && [ "$arg" != "--skip-pkgs" ] && [ "$arg" != "--local-dir" ] && [ "$arg" != "--no-preserve" ] && [ "$arg" != "--online" ] && [ "$arg" != "--node" ] && [ "$arg" != "--resetdep" ] && [ "$arg" != "--movegit" ] && [ "$arg" != "-h" ] && [ "$arg" != "--help" ]; then
+    if [ "$prev_arg" = "--build" ] && [ "$arg" != "--build" ] && [ "$arg" != "--tar" ] && [ "$arg" != "--config" ] && [ "$arg" != "--message" ] && [ "$arg" != "--staged" ] && [ "$arg" != "--sync" ] && [ "$arg" != "--update-force" ] && [ "$arg" != "-u" ] && [ "$arg" != "--u" ] && [ "$arg" != "--update" ] && [ "$arg" != "-update" ] && [ "$arg" != "--version" ] && [ "$arg" != "--log" ] && [ "$arg" != "--skip-pkgs" ] && [ "$arg" != "--local-dir" ] && [ "$arg" != "--no-preserve" ] && [ "$arg" != "--online" ] && [ "$arg" != "--node" ] && [ "$arg" != "--resetdep" ] && [ "$arg" != "--movegit" ] && [ "$arg" != "-h" ] && [ "$arg" != "--help" ]; then
         BUILD_SAVE_NAME="$arg"
     fi
     
@@ -3047,6 +3049,7 @@ if check_installed; then
   # If --update-force is specified, force update without menu
   if [ "$UPDATE_FORCE" = true ]; then
     log_message "--update-force specified. Forcing update without menu."
+    SKIP_PKGS=true
     choice="1"
   else
     # Force package installation skip
