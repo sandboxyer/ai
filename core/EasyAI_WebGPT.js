@@ -142,7 +142,9 @@ class EasyAI_WebGPT {
               window.fetch = function(url, options = {}) {
                 if (options.method === 'POST') {
                   options.headers = options.headers || {};
-                  options.headers['X-Session-Id'] = window.SESSION_ID;
+                  if (!options.headers['X-Session-Id']) {
+                    options.headers['X-Session-Id'] = window.SESSION_ID;
+                  }
                 }
                 return originalFetch.call(this, url, options);
               };

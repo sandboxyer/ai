@@ -105,20 +105,19 @@ class ChatView {
           }
           .session-item {
               display: flex;
-              align-items: center;
-              gap: 9px;
+              flex-direction: column;
+              align-items: stretch;
+              gap: 3px;
               width: 100%;
-              padding: 9px 10px;
+              padding: 7px 9px;
               border: 1px solid transparent;
               border-radius: 10px;
               background: transparent;
               color: var(--text);
               font-size: 13.5px;
               text-align: left;
-              cursor: pointer;
+              cursor: default;
               overflow: hidden;
-              white-space: nowrap;
-              text-overflow: ellipsis;
               transition: background-color .16s ease, border-color .16s ease, box-shadow .16s ease;
           }
           .session-item:hover {
@@ -130,17 +129,95 @@ class ChatView {
               box-shadow: var(--shadow-sm);
               font-weight: 500;
           }
+          .session-row {
+              display: flex;
+              align-items: center;
+              gap: 6px;
+              width: 100%;
+              min-width: 0;
+              overflow: hidden;
+          }
+          .session-main {
+              flex: 1 1 auto;
+              min-width: 0;
+              display: flex;
+              align-items: center;
+              gap: 9px;
+              padding: 2px 2px;
+              border: none;
+              background: transparent;
+              color: inherit;
+              font-family: inherit;
+              font-size: inherit;
+              font-weight: inherit;
+              text-align: left;
+              cursor: pointer;
+              overflow: hidden;
+          }
           .session-dot {
               flex: 0 0 auto;
               width: 7px;
               height: 7px;
               border-radius: 50%;
-              background: var(--accent);
-              box-shadow: 0 0 0 3px rgba(10, 132, 255, .14);
+              background: var(--muted);
+              box-shadow: 0 0 0 3px rgba(125, 131, 143, .14);
+              transition: background-color .16s ease, box-shadow .16s ease;
+          }
+          .session-dot.status-waiting { background: #ffc107; box-shadow: 0 0 0 3px rgba(255, 193, 7, .18); }
+          .session-dot.status-generating { background: var(--accent); box-shadow: 0 0 0 3px rgba(10, 132, 255, .16); animation: session-dot-pulse 1.1s ease-in-out infinite; }
+          .session-dot.status-finished { background: #34c759; box-shadow: 0 0 0 3px rgba(52, 199, 89, .18); }
+          .session-dot.status-error { background: #d0342c; box-shadow: 0 0 0 3px rgba(208, 52, 44, .18); }
+          @keyframes session-dot-pulse {
+              0%, 100% { opacity: 1; }
+              50% { opacity: .45; }
           }
           .session-name {
+              flex: 1 1 auto;
+              min-width: 0;
               overflow: hidden;
+              white-space: nowrap;
               text-overflow: ellipsis;
+          }
+          .session-track {
+              display: flex;
+              align-items: center;
+              gap: 6px;
+              width: 100%;
+              min-width: 0;
+              padding-left: 18px;
+              font-size: 10.5px;
+              line-height: 1.3;
+          }
+          .session-status {
+              flex: 1 1 auto;
+              min-width: 0;
+              overflow: hidden;
+              white-space: nowrap;
+              text-overflow: ellipsis;
+              font-weight: 500;
+              color: var(--muted);
+          }
+          .session-status.status-waiting { color: #8a6d00; }
+          .session-status.status-generating { color: var(--accent); }
+          .session-status.status-finished { color: #1a7f37; }
+          .session-status.status-error { color: #b02520; }
+          .session-resend {
+              flex: 0 0 auto;
+              padding: 1px 7px;
+              border: 1px solid var(--border);
+              border-radius: 6px;
+              background: var(--surface);
+              color: var(--text);
+              font-family: inherit;
+              font-size: 10.5px;
+              line-height: 1.4;
+              cursor: pointer;
+              transition: background-color .16s ease, color .16s ease, border-color .16s ease;
+          }
+          .session-resend:hover {
+              background: var(--accent);
+              color: #ffffff;
+              border-color: var(--accent);
           }
           .new-session-btn {
               display: flex;
@@ -864,8 +941,34 @@ class ChatView {
 
           // Live runtime state per session (kept in memory so switching sessions
           // does not interrupt an in-flight generation).
-          //   sessionId -> { streaming: bool, fullContent: string, aiDiv: HTMLElement|null, reader: ReadableStreamDefaultReader|null }
+          //   sessionId -> { streaming: bool, fullContent: string, aiDiv: HTMLElement|null, reader: ReadableStreamDefaultReader|null, status: string|null }
           const runtimeSessions = new Map();
+
+          // Generation status labels surfaced in the session list.
+          const STATUS_LABELS = {
+              idle: '',
+              waiting: 'Waiting…',
+              generating: 'Generating…',
+              finished: 'Done',
+              error: 'Error'
+          };
+
+          function deriveSessionStatus(session) {
+              const rt = runtimeSessions.get(session.id);
+              if (rt && rt.status) return rt.status;
+              if (session.messages && session.messages.length > 0) {
+                  const last = session.messages[session.messages.length - 1];
+                  if (last.role === 'user') return 'error';
+              }
+              return 'idle';
+          }
+
+          function setSessionStatus(sessionId, status) {
+              const rt = getRuntime(sessionId);
+              if (rt.status === status) return;
+              rt.status = status;
+              renderSessionList();
+          }
 
           // Tracks which frontend sessions have already been "rehydrated" into the
           // backend during THIS page load. On a fresh page load the backend has no
@@ -879,7 +982,8 @@ class ChatView {
                       streaming: false,
                       fullContent: '',
                       aiDiv: null,
-                      reader: null
+                      reader: null,
+                      status: null
                   });
               }
               return runtimeSessions.get(sessionId);
@@ -1009,19 +1113,37 @@ class ChatView {
               const store = loadSessionsStore();
               listEl.innerHTML = '';
               store.sessions.forEach(function (session) {
-                  const btn = document.createElement('button');
-                  btn.className = 'session-item' + (session.id === currentSessionId ? ' active' : '');
-                  btn.type = 'button';
-                  btn.title = session.title || 'Chat';
+                  const item = document.createElement('div');
+                  item.className = 'session-item' + (session.id === currentSessionId ? ' active' : '');
+
+                  const row = document.createElement('div');
+                  row.className = 'session-row';
+
+                  const status = deriveSessionStatus(session);
+
+                  const main = document.createElement('button');
+                  main.className = 'session-main';
+                  main.type = 'button';
+                  main.title = session.title || 'Chat';
 
                   const dot = document.createElement('span');
-                  dot.className = 'session-dot';
-                  btn.appendChild(dot);
+                  dot.className = 'session-dot' + (status !== 'idle' ? ' status-' + status : '');
+                  main.appendChild(dot);
 
                   const name = document.createElement('span');
                   name.className = 'session-name';
                   name.textContent = session.title || 'New chat';
-                  btn.appendChild(name);
+                  main.appendChild(name);
+
+                  main.onclick = function () {
+                      currentSessionId = session.id;
+                      const s = loadSessionsStore();
+                      s.activeId = session.id;
+                      saveSessionsStore(s);
+                      loadSessionIntoView(session.id);
+                      renderSessionList();
+                  };
+                  row.appendChild(main);
 
                   const del = document.createElement('button');
                   del.className = 'session-delete';
@@ -1044,18 +1166,40 @@ class ChatView {
                       }
                       renderSessionList();
                   };
-                  btn.appendChild(del);
+                  row.appendChild(del);
 
-                  btn.onclick = function () {
-                      currentSessionId = session.id;
-                      const s = loadSessionsStore();
-                      s.activeId = session.id;
-                      saveSessionsStore(s);
-                      loadSessionIntoView(session.id);
-                      renderSessionList();
-                  };
+                  item.appendChild(row);
 
-                  listEl.appendChild(btn);
+                  if (status !== 'idle') {
+                      const track = document.createElement('div');
+                      track.className = 'session-track';
+
+                      const statusLabel = document.createElement('span');
+                      statusLabel.className = 'session-status status-' + status;
+                      statusLabel.textContent = STATUS_LABELS[status] || '';
+                      track.appendChild(statusLabel);
+
+                      if (status === 'error') {
+                          const msgs = session.messages || [];
+                          const lastMsg = msgs[msgs.length - 1];
+                          if (lastMsg && lastMsg.role === 'user') {
+                              const resend = document.createElement('button');
+                              resend.className = 'session-resend';
+                              resend.type = 'button';
+                              resend.title = 'Resend last message';
+                              resend.textContent = '↻ Resend';
+                              resend.onclick = function (e) {
+                                  e.stopPropagation();
+                                  resendFromSessionList(session.id);
+                              };
+                              track.appendChild(resend);
+                          }
+                      }
+
+                      item.appendChild(track);
+                  }
+
+                  listEl.appendChild(item);
               });
           }
 
@@ -1777,6 +1921,22 @@ class ChatView {
               }
           }
 
+          // Resend from the session list (sidebar) without needing to open the
+          // conversation manually. Switches to the target session first so the
+          // existing resendLastMessage flow (which operates on the current
+          // session) can run.
+          function resendFromSessionList(sessionId) {
+              if (currentSessionId !== sessionId) {
+                  currentSessionId = sessionId;
+                  const s = loadSessionsStore();
+                  s.activeId = sessionId;
+                  saveSessionsStore(s);
+                  loadSessionIntoView(sessionId);
+                  renderSessionList();
+              }
+              resendLastMessage(sessionId);
+          }
+
           let continueEpochCounter = 0;
 
           function continueGeneration(sessionId) {
@@ -1837,6 +1997,8 @@ class ChatView {
               backendSyncedSessions.delete(sessionId);
 
               rt.streaming = true;
+              rt.status = 'waiting';
+              renderSessionList();
               isGenerating = true;
               const input = document.getElementById('message-input');
               if (input) input.disabled = true;
@@ -1852,6 +2014,9 @@ class ChatView {
                   if (isStale()) {
                       return;
                   }
+
+                  rt.status = (rt.fullContent && rt.fullContent.length > 0) ? 'finished' : 'error';
+                  renderSessionList();
 
                   const store2 = loadSessionsStore();
                   const session2 = store2.sessions.find(function (s) { return s.id === sessionId; });
@@ -1913,6 +2078,10 @@ class ChatView {
                               const contentWithLineBreaks = parsed.content.replace(/\\n/g, '\n');
                               rt.fullContent += contentWithLineBreaks;
 
+                              if (rt.status !== 'generating') {
+                                  setSessionStatus(sessionId, 'generating');
+                              }
+
                               if (rt.stuck) {
                                   rt.stuck = false;
                                   if (rt.aiDiv) {
@@ -1973,6 +2142,8 @@ class ChatView {
                   rt.continuing = false;
                   rt.reader = null;
                   if (rt.stuckTimer) { clearTimeout(rt.stuckTimer); rt.stuckTimer = null; }
+                  rt.status = 'error';
+                  renderSessionList();
 
                   if (currentSessionId === sessionId && rt.aiDiv && rt.aiDiv.parentNode) {
                       if (rt.fullContent && rt.fullContent.length > 0) {
@@ -2030,7 +2201,13 @@ class ChatView {
               if (rt) {
                   rt.streaming = false;
                   rt.reader = null;
+                  if (errorMessage || incomplete || !fullResponse || fullResponse.length === 0) {
+                      rt.status = 'error';
+                  } else {
+                      rt.status = 'finished';
+                  }
               }
+              renderSessionList();
 
               if (currentSessionId === sessionId) {
                   const aiDiv = rt && rt.aiDiv;
@@ -2085,6 +2262,10 @@ class ChatView {
 
           function sendMessage() {
             if (isGenerating) return;
+            if (currentSessionId) {
+                const guardRt = runtimeSessions.get(currentSessionId);
+                if (guardRt && guardRt.streaming) return;
+            }
             
             const input = document.getElementById('message-input');
             const message = input.value.trim();
@@ -2104,7 +2285,6 @@ class ChatView {
             // Persist the user message immediately
             activeSession.messages.push({ role: 'user', content: message });
             updateSessionMessages(currentSessionId, activeSession.messages);
-            renderSessionList();
 
             // Set up live runtime state for this session BEFORE starting the fetch,
             // so switching away and back will correctly re-attach.
@@ -2113,6 +2293,8 @@ class ChatView {
             rt.streaming = true;
             rt.fullContent = '';
             rt.aiDiv = null;
+            rt.status = 'waiting';
+            renderSessionList();
 
             // Does the backend already know this session's history during this
             // page load? If not, we must reset + send the full transcript so the
@@ -2224,6 +2406,10 @@ class ChatView {
                     const contentWithLineBreaks = parsed.content.replace(/\\n/g, '\n');
                     rt.fullContent += contentWithLineBreaks;
 
+                    if (rt.status !== 'generating') {
+                        setSessionStatus(sessionId, 'generating');
+                    }
+
                     // Clear any stuck indicator — we just received a new token
                     if (rt.stuck) {
                         rt.stuck = false;
@@ -2310,6 +2496,18 @@ class ChatView {
           }
           
           function resetChat() {
+            if (currentSessionId) {
+              const rt = runtimeSessions.get(currentSessionId);
+              if (rt) {
+                if (rt.reader) { try { rt.reader.cancel(); } catch (e) {} rt.reader = null; }
+                if (rt.stuckTimer) { clearTimeout(rt.stuckTimer); rt.stuckTimer = null; }
+                rt.streaming = false;
+                rt.stuck = false;
+                rt.aiDiv = null;
+                rt.fullContent = '';
+                rt.status = 'idle';
+              }
+            }
             fetch('/reset', { method: 'POST' });
             document.getElementById('chat-messages').innerHTML = '';
             aiMessageDiv = null;
@@ -2318,6 +2516,10 @@ class ChatView {
             scrollToBottomBtn.classList.remove('visible');
             const jumpPanelEl = document.getElementById('msgJumpPanel');
             if (jumpPanelEl) jumpPanelEl.classList.remove('open');
+            isGenerating = false;
+            const input = document.getElementById('message-input');
+            if (input) input.disabled = false;
+            renderSessionList();
           }
           
           function appendMessage(text, sender) {
