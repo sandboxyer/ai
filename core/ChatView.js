@@ -575,6 +575,142 @@ class ChatView {
               display: flex;
           }
 
+          /* ---------- Message jump navigation ---------- */
+          .msg-jump-btn {
+              position: absolute;
+              right: 24px;
+              bottom: 140px;
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              width: 38px;
+              height: 38px;
+              padding: 0;
+              border: 1px solid var(--border);
+              border-radius: 50%;
+              background: rgba(255, 255, 255, .92);
+              backdrop-filter: blur(10px);
+              -webkit-backdrop-filter: blur(10px);
+              color: var(--text);
+              font-size: 15px;
+              line-height: 1;
+              cursor: pointer;
+              box-shadow: var(--shadow-md);
+              z-index: 20;
+              transition: transform .16s ease, box-shadow .16s ease, background-color .16s ease;
+          }
+          .msg-jump-btn:hover {
+              transform: translateY(-2px);
+              box-shadow: 0 12px 26px rgba(16, 20, 28, .16);
+          }
+          .msg-jump-panel {
+              position: absolute;
+              right: 24px;
+              bottom: 186px;
+              width: 320px;
+              max-width: calc(100% - 48px);
+              max-height: 50vh;
+              display: none;
+              flex-direction: column;
+              background: rgba(255, 255, 255, .97);
+              backdrop-filter: blur(14px);
+              -webkit-backdrop-filter: blur(14px);
+              border: 1px solid var(--border);
+              border-radius: 14px;
+              box-shadow: var(--shadow-md);
+              z-index: 30;
+              overflow: hidden;
+          }
+          .msg-jump-panel.open {
+              display: flex;
+          }
+          .msg-jump-header {
+              display: flex;
+              align-items: center;
+              justify-content: space-between;
+              padding: 10px 14px;
+              border-bottom: 1px solid var(--border);
+              font-size: 11px;
+              font-weight: 600;
+              letter-spacing: .08em;
+              text-transform: uppercase;
+              color: var(--muted);
+          }
+          .msg-jump-close {
+              border: none;
+              background: transparent;
+              color: var(--muted);
+              font-size: 16px;
+              line-height: 1;
+              cursor: pointer;
+              padding: 2px 6px;
+              border-radius: 6px;
+          }
+          .msg-jump-close:hover {
+              background: rgba(20, 22, 26, .08);
+              color: var(--text);
+          }
+          .msg-jump-list {
+              flex: 1 1 auto;
+              min-height: 0;
+              overflow-y: auto;
+              overscroll-behavior: contain;
+              padding: 6px;
+              display: flex;
+              flex-direction: column;
+              gap: 2px;
+          }
+          .msg-jump-item {
+              display: flex;
+              align-items: flex-start;
+              gap: 8px;
+              width: 100%;
+              padding: 8px 10px;
+              border: none;
+              border-radius: 8px;
+              background: transparent;
+              color: var(--text);
+              font-family: inherit;
+              font-size: 12.5px;
+              line-height: 1.4;
+              text-align: left;
+              cursor: pointer;
+              transition: background-color .14s ease;
+          }
+          .msg-jump-item:hover {
+              background: rgba(20, 22, 26, .06);
+          }
+          .msg-jump-item .jump-role {
+              flex: 0 0 auto;
+              width: 20px;
+              height: 20px;
+              display: inline-flex;
+              align-items: center;
+              justify-content: center;
+              border-radius: 50%;
+              font-size: 9px;
+              font-weight: 700;
+              color: #ffffff;
+              margin-top: 1px;
+          }
+          .msg-jump-item.user .jump-role { background: var(--accent); }
+          .msg-jump-item.ai .jump-role { background: #7d838f; }
+          .msg-jump-item .jump-preview {
+              flex: 1 1 auto;
+              min-width: 0;
+              overflow: hidden;
+              display: -webkit-box;
+              -webkit-line-clamp: 2;
+              -webkit-box-orient: vertical;
+              word-break: break-word;
+          }
+          .msg-jump-empty {
+              padding: 16px;
+              text-align: center;
+              font-size: 12px;
+              color: var(--muted);
+          }
+
           /* ---------- Motion / responsive ---------- */
           @media (prefers-reduced-motion: reduce) {
               .message {
@@ -658,6 +794,19 @@ class ChatView {
                   width: 36px;
                   height: 36px;
               }
+              .msg-jump-btn {
+                  right: 14px;
+                  bottom: 132px;
+                  width: 36px;
+                  height: 36px;
+              }
+              .msg-jump-panel {
+                  right: 14px;
+                  bottom: 176px;
+                  width: calc(100% - 28px);
+                  max-width: none;
+                  max-height: 55vh;
+              }
           }
           @media (max-width: 480px) {
               .message-input button {
@@ -691,6 +840,14 @@ class ChatView {
                   <button onclick="sendMessage()">Send</button>
               </div>
               <button class="scroll-to-bottom" id="scrollToBottomBtn" onclick="scrollToBottom()" title="Scroll to bottom">▼</button>
+              <button class="msg-jump-btn" id="msgJumpBtn" onclick="toggleMsgJump()" title="Jump to message">≡</button>
+              <div class="msg-jump-panel" id="msgJumpPanel">
+                  <div class="msg-jump-header">
+                      <span>Jump to message</span>
+                      <button class="msg-jump-close" type="button" onclick="toggleMsgJump()" title="Close">×</button>
+                  </div>
+                  <div class="msg-jump-list" id="msgJumpList"></div>
+              </div>
           </main>
       </div>
   
@@ -839,6 +996,8 @@ class ChatView {
               isGenerating = false;
               isAutoScrollLocked = true;
               scrollToBottomBtn.classList.remove('visible');
+              const jumpPanelEl = document.getElementById('msgJumpPanel');
+              if (jumpPanelEl) jumpPanelEl.classList.remove('open');
               const input = document.getElementById('message-input');
               if (input) input.disabled = false;
               renderSessionList();
@@ -920,6 +1079,8 @@ class ChatView {
               aiFullContent = '';
               isAutoScrollLocked = true;
               scrollToBottomBtn.classList.remove('visible');
+              const jumpPanelEl = document.getElementById('msgJumpPanel');
+              if (jumpPanelEl) jumpPanelEl.classList.remove('open');
 
               if (!session) {
                   syncComposerState();
@@ -1053,6 +1214,114 @@ class ChatView {
                   scrollToBottomBtn.classList.remove('visible');
               });
           }
+
+          // ===== Message jump navigation (static visual aid) =====
+          function toggleMsgJump() {
+              const panel = document.getElementById('msgJumpPanel');
+              if (!panel) return;
+              if (panel.classList.contains('open')) {
+                  panel.classList.remove('open');
+              } else {
+                  buildMsgJumpList();
+                  panel.classList.add('open');
+              }
+          }
+
+          function extractMessagePreview(msgEl) {
+              let text = '';
+              for (let n = msgEl.firstChild; n; n = n.nextSibling) {
+                  if (n.nodeType === 3) {
+                      text += n.textContent;
+                  } else if (n.nodeType === 1 && n.classList) {
+                      if (n.classList.contains('message-copy-button') ||
+                          n.classList.contains('stuck-controls') ||
+                          n.classList.contains('error-controls') ||
+                          n.classList.contains('spinner')) {
+                          continue;
+                      }
+                      if (n.classList.contains('code-block')) {
+                          const langEl = n.querySelector('.code-language-label');
+                          const codeEl = n.querySelector('.code-content');
+                          const lang = langEl ? langEl.textContent : 'code';
+                          const codeText = codeEl ? codeEl.textContent : '';
+                          const firstLine = codeText.split('\n')[0].slice(0, 40);
+                          text += ' [' + lang + ' code] ' + firstLine + ' ';
+                          continue;
+                      }
+                      text += n.textContent || '';
+                  }
+              }
+              const cleaned = text.replace(/\s+/g, ' ').trim();
+              if (cleaned.length > 140) {
+                  return cleaned.slice(0, 140) + '…';
+              }
+              return cleaned;
+          }
+
+          function buildMsgJumpList() {
+              const list = document.getElementById('msgJumpList');
+              if (!list) return;
+              list.innerHTML = '';
+              const container = document.getElementById('chat-messages');
+              if (!container) return;
+
+              const messages = container.querySelectorAll('.message');
+              if (messages.length === 0) {
+                  const empty = document.createElement('div');
+                  empty.className = 'msg-jump-empty';
+                  empty.textContent = 'No messages yet';
+                  list.appendChild(empty);
+                  return;
+              }
+
+              messages.forEach(function (msgEl) {
+                  const isUser = msgEl.classList.contains('user-message');
+                  const isThinking = msgEl.classList.contains('thinking');
+
+                  let previewText = '';
+                  if (isThinking) {
+                      previewText = 'Thinking…';
+                  } else {
+                      previewText = extractMessagePreview(msgEl);
+                  }
+
+                  const item = document.createElement('button');
+                  item.type = 'button';
+                  item.className = 'msg-jump-item ' + (isUser ? 'user' : 'ai');
+
+                  const role = document.createElement('span');
+                  role.className = 'jump-role';
+                  role.textContent = isUser ? 'U' : 'AI';
+                  item.appendChild(role);
+
+                  const preview = document.createElement('span');
+                  preview.className = 'jump-preview';
+                  preview.textContent = previewText || '(empty)';
+                  item.appendChild(preview);
+
+                  item.onclick = function () {
+                      try {
+                          msgEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                      } catch (e) {
+                          msgEl.scrollIntoView();
+                      }
+                      const panel = document.getElementById('msgJumpPanel');
+                      if (panel) panel.classList.remove('open');
+                  };
+
+                  list.appendChild(item);
+              });
+          }
+
+          // Close the jump panel when clicking outside it.
+          document.addEventListener('click', function (e) {
+              const panel = document.getElementById('msgJumpPanel');
+              if (!panel || !panel.classList.contains('open')) return;
+              const btn = document.getElementById('msgJumpBtn');
+              if (panel.contains(e.target)) return;
+              if (btn && (btn === e.target || btn.contains(e.target))) return;
+              panel.classList.remove('open');
+          });
           
           function addMessageCopyButton(messageDiv, originalContent) {
               const copyButton = document.createElement('button');
@@ -2047,6 +2316,8 @@ class ChatView {
             aiFullContent = '';
             isAutoScrollLocked = true;
             scrollToBottomBtn.classList.remove('visible');
+            const jumpPanelEl = document.getElementById('msgJumpPanel');
+            if (jumpPanelEl) jumpPanelEl.classList.remove('open');
           }
           
           function appendMessage(text, sender) {
@@ -2088,6 +2359,8 @@ class ChatView {
               isGenerating = false;
               isAutoScrollLocked = true;
               scrollToBottomBtn.classList.remove('visible');
+              const jumpPanelEl = document.getElementById('msgJumpPanel');
+              if (jumpPanelEl) jumpPanelEl.classList.remove('open');
               const input = document.getElementById('message-input');
               if (input) {
                   input.value = '';
