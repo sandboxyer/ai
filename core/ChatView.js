@@ -386,13 +386,62 @@ class ChatView {
           }
 
           /* ---------- Composer ---------- */
-          .message-input {
+          .composer {
               display: flex;
-              align-items: flex-end;
+              flex-direction: column;
               gap: 10px;
               padding: 14px 20px calc(14px + env(safe-area-inset-bottom, 0px));
               background: var(--surface);
               border-top: 1px solid var(--border);
+          }
+          .composer-controls {
+              display: flex;
+              align-items: center;
+              gap: 8px;
+          }
+          .composer-toggle {
+              padding: 5px 12px;
+              border: 1px solid var(--border);
+              border-radius: 8px;
+              background: var(--surface);
+              color: var(--muted);
+              font-family: inherit;
+              font-size: 12px;
+              font-weight: 500;
+              cursor: pointer;
+              transition: color .16s ease, border-color .16s ease, background-color .16s ease;
+          }
+          .composer-toggle:hover {
+              color: var(--text);
+              border-color: #d9dce3;
+          }
+          .composer-toggle.active {
+              color: #ffffff;
+              background: var(--accent);
+              border-color: var(--accent);
+          }
+          .composer-select {
+              padding: 5px 8px;
+              border: 1px solid var(--border);
+              border-radius: 8px;
+              background: var(--surface);
+              color: var(--muted);
+              font-family: inherit;
+              font-size: 12px;
+              font-weight: 500;
+              cursor: pointer;
+              outline: none;
+              transition: color .16s ease, border-color .16s ease;
+          }
+          .composer-select:hover,
+          .composer-select:focus {
+              color: var(--text);
+              border-color: #d9dce3;
+          }
+          .message-input {
+              display: flex;
+              align-items: flex-end;
+              gap: 10px;
           }
           .message-input textarea {
               flex: 1 1 auto;
@@ -848,9 +897,12 @@ class ChatView {
                   padding: 11px 14px 29px;
                   border-radius: 15px;
               }
-              .message-input {
+              .composer {
                   gap: 8px;
                   padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+              }
+              .message-input {
+                  gap: 8px;
               }
               .message-input textarea {
                   min-height: 44px;
@@ -912,9 +964,20 @@ class ChatView {
               </header>
               <div id="chat-messages">
                   </div>
-              <div class="message-input">
-                  <textarea id="message-input" placeholder="Type a message..." onkeydown="handleInput(event)"></textarea>
-                  <button onclick="sendMessage()">Send</button>
+              <div class="composer">
+                  <div class="composer-controls">
+                      <button class="composer-toggle" id="thinkModeBtn" type="button" onclick="toggleThinkMode()" title="Enable or disable thinking mode">Think: Off</button>
+                      <select class="composer-select" id="effortSelect" title="Reasoning effort">
+                          <option value="none">Effort: None</option>
+                          <option value="low">Effort: Low</option>
+                          <option value="medium">Effort: Medium</option>
+                          <option value="high">Effort: High</option>
+                      </select>
+                  </div>
+                  <div class="message-input">
+                      <textarea id="message-input" placeholder="Type a message..." onkeydown="handleInput(event)"></textarea>
+                      <button onclick="sendMessage()">Send</button>
+                  </div>
               </div>
               <button class="scroll-to-bottom" id="scrollToBottomBtn" onclick="scrollToBottom()" title="Scroll to bottom">▼</button>
               <button class="msg-jump-btn" id="msgJumpBtn" onclick="toggleMsgJump()" title="Jump to message">≡</button>
@@ -2522,6 +2585,13 @@ class ChatView {
             renderSessionList();
           }
           
+          function toggleThinkMode() {
+              const btn = document.getElementById('thinkModeBtn');
+              if (!btn) return;
+              const isActive = btn.classList.toggle('active');
+              btn.textContent = isActive ? 'Think: On' : 'Think: Off';
+          }
+
           function appendMessage(text, sender) {
             const chatMessages = document.getElementById('chat-messages');
             if (sender === 'user') {
