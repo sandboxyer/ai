@@ -167,6 +167,7 @@ class ChatView {
           .session-dot.status-generating { background: var(--accent); box-shadow: 0 0 0 3px rgba(10, 132, 255, .16); animation: session-dot-pulse 1.1s ease-in-out infinite; }
           .session-dot.status-finished { background: #34c759; box-shadow: 0 0 0 3px rgba(52, 199, 89, .18); }
           .session-dot.status-error { background: #d0342c; box-shadow: 0 0 0 3px rgba(208, 52, 44, .18); }
+          .session-dot.status-thinking { background: #8e44ad; box-shadow: 0 0 0 3px rgba(142, 68, 173, .18); animation: session-dot-pulse 1.1s ease-in-out infinite; }
           @keyframes session-dot-pulse {
               0%, 100% { opacity: 1; }
               50% { opacity: .45; }
@@ -201,6 +202,7 @@ class ChatView {
           .session-status.status-generating { color: var(--accent); }
           .session-status.status-finished { color: #1a7f37; }
           .session-status.status-error { color: #b02520; }
+          .session-status.status-thinking { color: #8e44ad; }
           .session-resend {
               flex: 0 0 auto;
               padding: 1px 7px;
@@ -383,6 +385,44 @@ class ChatView {
           }
           @keyframes spin {
               to { transform: rotate(360deg); }
+          }
+
+          /* ---------- Thinking bubble ---------- */
+          .think-message {
+              align-self: flex-start;
+              background: #f5f0fb;
+              color: #5b3f86;
+              border: 1px dashed rgba(142, 68, 173, .45);
+              border-bottom-left-radius: 6px;
+              font-size: 13px;
+              padding-bottom: 12px;
+          }
+          .think-head {
+              display: flex;
+              align-items: center;
+              gap: 8px;
+              margin-bottom: 6px;
+              font-size: 10.5px;
+              font-weight: 600;
+              letter-spacing: .1em;
+              text-transform: uppercase;
+              color: #8e44ad;
+          }
+          .think-spinner {
+              display: inline-block;
+              width: 12px;
+              height: 12px;
+              border: 2px solid rgba(142, 68, 173, .3);
+              border-top-color: #8e44ad;
+              border-radius: 50%;
+              animation: spin .8s linear infinite;
+          }
+          .think-message.done .think-spinner {
+              display: none;
+          }
+          .think-body {
+              font-style: italic;
+              opacity: .92;
           }
 
           /* ---------- Composer ---------- */
@@ -967,7 +1007,7 @@ class ChatView {
               <div class="composer">
                   <div class="composer-controls">
                       <button class="composer-toggle" id="thinkModeBtn" type="button" onclick="toggleThinkMode()" title="Enable or disable thinking mode">Think: Off</button>
-                      <select class="composer-select" id="effortSelect" title="Reasoning effort">
+                      <select class="composer-select" id="effortSelect" title="Reasoning effort" onchange="onEffortChange()">
                           <option value="none">Effort: None</option>
                           <option value="low">Effort: Low</option>
                           <option value="medium">Effort: Medium</option>
@@ -1012,6 +1052,7 @@ class ChatView {
               idle: '',
               waiting: 'Waiting…',
               generating: 'Generating…',
+              thinking: 'Thinking…',
               finished: 'Done',
               error: 'Error'
           };
@@ -1311,6 +1352,14 @@ class ChatView {
                       renderMessageContent(msgDiv, msg.content);
                   }
               });
+
+              // Re-attach the live thinking bubble (if any) before the AI bubble.
+              rt.thinkDiv = null;
+              if (rt.streaming && rt.thinkContent) {
+                  const liveThink = buildThinkNode(rt.thinkContent, !!rt.thinkActive);
+                  container.appendChild(liveThink);
+                  rt.thinkDiv = liveThink;
+              }
 
               // If this session is still streaming, re-attach the live AI bubble.
               // If no content has arrived yet, re-show the "thinking" spinner so
@@ -2254,9 +2303,17 @@ class ChatView {
               const rt = runtimeSessions.get(sessionId);
               if (rt && rt.stuckTimer) { clearTimeout(rt.stuckTimer); rt.stuckTimer = null; }
               if (rt) rt.stuck = false;
+              if (rt) {
+                  rt.thinkActive = false;
+                  if (rt.thinkDiv && rt.thinkDiv.parentNode) {
+                      updateThinkNode(rt.thinkDiv, rt.thinkContent, false);
+                  }
+              }
 
               if (fullResponse && fullResponse.length > 0) {
-                  session.messages.push({ role: 'assistant', content: fullResponse });
+                  const assistantMsg = { role: 'assistant', content: fullResponse };
+                  if (rt && rt.thinkContent) assistantMsg.reasoning = rt.thinkContent;
+                  session.messages.push(assistantMsg);
                   session.updatedAt = Date.now();
                   saveSessionsStore(store);
               }
@@ -2273,7 +2330,15 @@ class ChatView {
               renderSessionList();
 
               if (currentSessionId === sessionId) {
-                  const aiDiv = rt && rt.aiDiv;
+                  let aiDiv = rt && rt.aiDiv;
+                  if (rt && !aiDiv && (!fullResponse || fullResponse.length === 0) && rt.thinkDiv) {
+                      // The spinner bubble was replaced by the thinking bubble; create
+                      // a bubble so the error/resend controls can still be shown.
+                      aiDiv = document.createElement('div');
+                      aiDiv.classList.add('message', 'ai-message');
+                      chatMessages.appendChild(aiDiv);
+                      rt.aiDiv = aiDiv;
+                  }
                   if (aiDiv && aiDiv.parentNode) {
                       if (!fullResponse || fullResponse.length === 0) {
                           aiDiv.classList.remove('thinking');
@@ -2359,6 +2424,15 @@ class ChatView {
             rt.status = 'waiting';
             renderSessionList();
 
+            // Reset think-stream state and read the Think / Effort controls.
+            rt.thinkContent = '';
+            rt.thinkDiv = null;
+            rt.thinkActive = false;
+            const thinkBtnEl = document.getElementById('thinkModeBtn');
+            const effortEl = document.getElementById('effortSelect');
+            const thinkOn = !!(thinkBtnEl && thinkBtnEl.classList.contains('active'));
+            const thinkEffort = effortEl ? effortEl.value : 'none';
+
             // Does the backend already know this session's history during this
             // page load? If not, we must reset + send the full transcript so the
             // AI receives the entire conversation after a server restart.
@@ -2432,7 +2506,7 @@ class ChatView {
                     'Content-Type': 'application/json',
                     'X-Session-Id': sessionId
                   },
-                  body: JSON.stringify({ message: bodyMessage })
+                  body: JSON.stringify({ message: bodyMessage, think: thinkOn, effort: thinkEffort })
                 });
               });
             })
@@ -2454,6 +2528,17 @@ class ChatView {
               function processSSELine(line) {
                 if (!line.startsWith('data: ')) return;
                 const data = line.substring(6);
+
+                // Reasoning (thinking) tokens arrive in their own field.
+                if (data.startsWith('{"reasoning"')) {
+                  try {
+                    const pr = JSON.parse(data);
+                    onReasoningToken(sessionId, pr.reasoning || '');
+                  } catch (e) {
+                    console.error('Error parsing reasoning JSON:', e, 'Data:', data);
+                  }
+                  return;
+                }
 
                 if (data === '[DONE]') {
                   streamDone = true;
@@ -2483,6 +2568,14 @@ class ChatView {
                     }
 
                     resetStuckTimer(sessionId);
+
+                    // The answer started: the thinking phase is over.
+                    if (rt.thinkActive) {
+                        rt.thinkActive = false;
+                        if (rt.thinkDiv && rt.thinkDiv.parentNode) {
+                            updateThinkNode(rt.thinkDiv, rt.thinkContent, false);
+                        }
+                    }
 
                     // Only touch the DOM if the user is still viewing this session
                     if (currentSessionId === sessionId) {
@@ -2590,6 +2683,95 @@ class ChatView {
               if (!btn) return;
               const isActive = btn.classList.toggle('active');
               btn.textContent = isActive ? 'Think: On' : 'Think: Off';
+              const effortSel = document.getElementById('effortSelect');
+              if (effortSel) {
+                  if (isActive && effortSel.value === 'none') {
+                      effortSel.value = 'high';
+                  } else if (!isActive) {
+                      effortSel.value = 'none';
+                  }
+              }
+          }
+
+          // Keep the Think button in sync with the Effort select.
+          function onEffortChange() {
+              const btn = document.getElementById('thinkModeBtn');
+              const sel = document.getElementById('effortSelect');
+              if (!btn || !sel) return;
+              const wantOn = sel.value !== 'none';
+              if (btn.classList.contains('active') !== wantOn) {
+                  btn.classList.toggle('active', wantOn);
+                  btn.textContent = wantOn ? 'Think: On' : 'Think: Off';
+              }
+          }
+
+          // ===== Thinking bubble (separate from the response bubble) =====
+          function updateThinkNode(div, text, active) {
+              div.classList.toggle('done', !active);
+              const label = div.querySelector('.think-label');
+              if (label) label.textContent = active ? 'Thinking…' : 'Thought process';
+              const body = div.querySelector('.think-body');
+              if (body && body.textContent !== text) body.textContent = text;
+          }
+
+          function buildThinkNode(text, active) {
+              const div = document.createElement('div');
+              div.classList.add('message', 'think-message');
+              const head = document.createElement('div');
+              head.className = 'think-head';
+              const sp = document.createElement('span');
+              sp.className = 'think-spinner';
+              head.appendChild(sp);
+              const label = document.createElement('span');
+              label.className = 'think-label';
+              head.appendChild(label);
+              div.appendChild(head);
+              const body = document.createElement('div');
+              body.className = 'think-body';
+              div.appendChild(body);
+              updateThinkNode(div, text || '', active);
+              return div;
+          }
+
+          function onReasoningToken(sessionId, text) {
+              const rt = getRuntime(sessionId);
+              rt.thinkContent = (rt.thinkContent || '') + text;
+              rt.thinkActive = true;
+              if (rt.status !== 'thinking') {
+                  setSessionStatus(sessionId, 'thinking');
+              }
+              resetStuckTimer(sessionId);
+              if (currentSessionId === sessionId) {
+                  scheduleThinkRender(sessionId);
+              }
+          }
+
+          let pendingThinkRenders = new Set();
+          function scheduleThinkRender(sessionId) {
+              if (pendingThinkRenders.has(sessionId)) return;
+              pendingThinkRenders.add(sessionId);
+              requestAnimationFrame(function () {
+                  pendingThinkRenders.delete(sessionId);
+                  const rt = runtimeSessions.get(sessionId);
+                  if (!rt || currentSessionId !== sessionId) return;
+
+                  // Replace the plain loading spinner with the thinking bubble.
+                  if (rt.aiDiv && rt.aiDiv.classList.contains('thinking')) {
+                      if (rt.aiDiv.parentNode) rt.aiDiv.parentNode.removeChild(rt.aiDiv);
+                      rt.aiDiv = null;
+                      aiMessageDiv = null;
+                  }
+
+                  if (!rt.thinkDiv || !document.body.contains(rt.thinkDiv)) {
+                      rt.thinkDiv = buildThinkNode(rt.thinkContent, rt.thinkActive);
+                      chatMessages.appendChild(rt.thinkDiv);
+                  } else {
+                      updateThinkNode(rt.thinkDiv, rt.thinkContent, rt.thinkActive);
+                  }
+                  if (isAutoScrollLocked) {
+                      scrollToBottom();
+                  }
+              });
           }
 
           function appendMessage(text, sender) {

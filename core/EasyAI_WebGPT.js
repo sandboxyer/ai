@@ -182,7 +182,7 @@ class EasyAI_WebGPT {
         req.on('data', chunk => body += chunk);
         req.on('end', async () => {
           try {
-            const { message } = JSON.parse(body);
+            const { message, think, effort } = JSON.parse(body);
             
             // Get session ID from header
             const sessionId = req.headers['x-session-id'];
@@ -217,6 +217,14 @@ class EasyAI_WebGPT {
             const chatConfig = {
               tokenCallback: async (token) => {
                 try {
+                  // Reasoning (thinking) tokens are streamed in a separate field
+                  if (token?.stream?.type === 'reasoning') {
+                    if (token.stream.content) {
+                      res.write(`data: ${JSON.stringify({reasoning: token.stream.content})}\n\n`);
+                    }
+                    return;
+                  }
+
                   // Extract content
                   let content = '';
                   
@@ -256,6 +264,12 @@ class EasyAI_WebGPT {
               chatConfig.novitaai = true;
             }
             
+            // Thinking mode (disabled by default; only enabled when the frontend asks)
+            if (think === true) {
+              chatConfig.thinking = { type: 'enabled' };
+              chatConfig.reasoning_effort = ['low', 'medium', 'high'].includes(effort) ? effort : 'high';
+            }
+
             console.log(`Session ${sessionId}: Calling AI.Chat with ${messagesForAI.length} messages`);
             
             const result = await this.AI.Chat(messagesForAI, chatConfig);

@@ -29,7 +29,9 @@ function createStreamAccumulator(originalCallback) {
     let accumulatedText = '';
     
     const wrappedCallback = (token) => {
-        if (token && token.stream && typeof token.stream.content === 'string') {
+        if (token && token.stream && token.stream.type === 'reasoning') {
+            // Reasoning (thinking) tokens are not part of the answer text.
+        } else if (token && token.stream && typeof token.stream.content === 'string') {
             accumulatedText += token.stream.content;
         } else if (token && typeof token.content === 'string') {
             accumulatedText += token.content;
